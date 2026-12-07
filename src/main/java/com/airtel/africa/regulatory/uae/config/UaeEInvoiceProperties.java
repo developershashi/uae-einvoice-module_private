@@ -49,7 +49,13 @@ public record UaeEInvoiceProperties(
             Integer proxyPort,
             @DefaultValue Credentials credentials,
             Map<String, Credentials> entityCredentials,
-            @DefaultValue SubmitOptions submitOptions) {
+            @DefaultValue SubmitOptions submitOptions,
+            /**
+             * true (default): use the platform's own proxied RestClient from kernel ("proxiedRestClient"),
+             * so proxy, TLS and logging come from the OpCo's standard setup. false: use a dedicated client
+             * built here from connect-timeout, read-timeout and proxy-host/port.
+             */
+            @DefaultValue("true") boolean useKernelClient) {
 
         public Jfc {
             Assert.hasText(baseUrl, "uae.einvoice.jfc.base-url must be set");

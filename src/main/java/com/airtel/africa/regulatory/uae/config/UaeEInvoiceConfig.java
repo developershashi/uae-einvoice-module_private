@@ -2,6 +2,8 @@ package com.airtel.africa.regulatory.uae.config;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
@@ -34,10 +36,30 @@ public class UaeEInvoiceConfig {
         return Clock.systemUTC();
     }
 
-    /** Dedicated HTTP client for JFC; independent of every other RestTemplate in the application. */
+    /**
+     * HTTP client for JFC. By default it is the platform's {@code proxiedRestClient} from kernel (same proxy,
+     * TLS and timeout setup as every other outbound call of this service), given JFC's base URL. With
+     * {@code uae.einvoice.jfc.use-kernel-client=false} a dedicated client is built instead.
+     */
     @Bean
-    public RestClient jfcRestClient(UaeEInvoiceProperties properties) {
+    public RestClient jfcRestClient(UaeEInvoiceProperties properties,
+                                    @Qualifier("proxiedRestClient") ObjectProvider<RestClient> kernelProxiedClient) {
         UaeEInvoiceProperties.Jfc jfc = properties.jfc();
+        if (properties.sources().isEmpty()) {
+            log.warn("No source systems configured under uae.einvoice.sources: every call will be rejected with 401");
+        }
+        if (jfc.useKernelClient()) {
+            RestClient kernel = kernelProxiedClient.getIfAvailable();
+            if (kernel == null) {
+                throw new IllegalStateException("uae.einvoice.jfc.use-kernel-client=true but kernel's "
+                        + "'proxiedRestClient' bean is not available; fix the kernel setup or set it to false");
+            }
+            log.info("JFC client = kernel proxiedRestClient: baseUrl={} apiPath={} entityCredentialSets={}. "
+                            + "Timeouts and proxy come from kernel (restclient.* / resttemplate.timeout.enabled); "
+                            + "uae.einvoice.jfc connect/read timeouts and proxy-* are not used",
+                    jfc.baseUrl(), jfc.apiPath(), jfc.entityCredentials().size());
+            return kernel.mutate().baseUrl(jfc.baseUrl()).build();
+        }
         HttpClient.Builder http = HttpClient.newBuilder()
                 .connectTimeout(jfc.connectTimeout())
                 .followRedirects(HttpClient.Redirect.NEVER);
@@ -47,12 +69,9 @@ public class UaeEInvoiceConfig {
         }
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http.build());
         factory.setReadTimeout(jfc.readTimeout());
-        log.info("JFC client ready: baseUrl={} apiPath={} connectTimeout={} readTimeout={} entityCredentialSets={}",
+        log.info("JFC client = dedicated: baseUrl={} apiPath={} connectTimeout={} readTimeout={} entityCredentialSets={}",
                 jfc.baseUrl(), jfc.apiPath(), jfc.connectTimeout(), jfc.readTimeout(),
                 jfc.entityCredentials().size());
-        if (properties.sources().isEmpty()) {
-            log.warn("No source systems configured under uae.einvoice.sources: every call will be rejected with 401");
-        }
         return RestClient.builder().baseUrl(jfc.baseUrl()).requestFactory(factory).build();
     }
 }

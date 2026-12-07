@@ -5,6 +5,7 @@ import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties;
 import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties.Credentials;
 import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties.SubmitOptions;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -33,7 +34,7 @@ public class RestClientJfcClient implements JfcClient {
     private final RestClient restClient;
     private final UaeEInvoiceProperties.Jfc jfc;
 
-    public RestClientJfcClient(RestClient jfcRestClient, UaeEInvoiceProperties properties) {
+    public RestClientJfcClient(@Qualifier("jfcRestClient") RestClient jfcRestClient, UaeEInvoiceProperties properties) {
         this.restClient = jfcRestClient;
         this.jfc = properties.jfc();
     }
