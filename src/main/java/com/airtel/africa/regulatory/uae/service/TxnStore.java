@@ -3,6 +3,7 @@ package com.airtel.africa.regulatory.uae.service;
 import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
 import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties;
 import com.airtel.africa.regulatory.uae.exception.UaeException;
+import com.airtel.africa.regulatory.uae.persistence.ErpSyncState;
 import com.airtel.africa.regulatory.uae.persistence.TxnState;
 import com.airtel.africa.regulatory.uae.persistence.UaeTransaction;
 import com.airtel.africa.regulatory.uae.persistence.UaeTransactionRepository;
@@ -36,6 +37,12 @@ public class TxnStore {
     /** An attempt claimed for retry, copied out so no entity leaves its transaction. */
     public record RetryJob(String txnId, String sourceSystem, String legalEntityUnitCode, String correlationId,
                            String documentNo, String payload, int attemptNo, Instant firstAttemptAt) {
+    }
+
+    /** A row whose status must be copied to the source system's database. */
+    public record ErpJob(String txnId, String legalEntityUnitCode, String documentNo, String correlationId,
+                         TxnState state, String complianceStatus, String deliveryStatus, String documentUuid,
+                         String error, int attemptNo, Instant updatedAt) {
     }
 
     private final UaeTransactionRepository repository;
@@ -115,6 +122,10 @@ public class TxnStore {
         t.setLastHttpStatus(null);
         t.setLastError(null);
         t.setLastResponse(null);
+        t.setErpSyncState(null);
+        t.setErpNextSyncAt(null);
+        t.setErpSyncAttempts(0);
+        t.setErpLastError(null);
         t.setUpdatedAt(now);
     }
 
@@ -124,6 +135,7 @@ public class TxnStore {
             UaeTransaction t = repository.findById(txnId).orElseThrow();
             apply(t, state, outcome, responseBody);
             t.setNextAttemptAt(null);
+            flagErpSync(t);
             repository.save(t);
         });
     }
@@ -184,8 +196,72 @@ public class TxnStore {
                     t.setComplianceStatus(truncate(compliance, 32));
                     t.setDeliveryStatus(truncate(delivery, 32));
                     t.setUpdatedAt(clock.instant());
+                    flagErpSync(t);
                     repository.save(t);
                 }));
+    }
+
+    /** Queues a copy of this row's status to the source system, when that is configured for its source. */
+    private void flagErpSync(UaeTransaction t) {
+        if (!properties.erpSync().appliesTo(t.getSourceSystem())) {
+            return;
+        }
+        t.setErpSyncState(ErpSyncState.PENDING);
+        t.setErpSyncAttempts(0);
+        t.setErpNextSyncAt(clock.instant());
+        t.setErpLastError(null);
+    }
+
+    /** Claims the next status copy for this instance and leases it. */
+    public Optional<ErpJob> claimNextErpSync() {
+        Optional<ErpJob> job = tx.execute(status -> {
+            Instant now = clock.instant();
+            return repository.lockNextErpSync(now).map(t -> {
+                t.setErpSyncAttempts(t.getErpSyncAttempts() + 1);
+                t.setErpNextSyncAt(now.plus(properties.erpSync().lease()));
+                // updatedAt is left alone: it is the version of the data the job carries
+                repository.save(t);
+                return new ErpJob(t.getId(), t.getLegalEntityUnitCode(), t.getDocumentNo(), t.getCorrelationId(),
+                        t.getState(), t.getComplianceStatus(), t.getDeliveryStatus(), t.getDocumentUuid(),
+                        t.getLastError(), t.getErpSyncAttempts(), t.getUpdatedAt());
+            });
+        });
+        return job == null ? Optional.empty() : job;
+    }
+
+    /**
+     * Marks the copy done, unless the row changed while it was being written: then it stays pending so the
+     * newer status is copied as well.
+     */
+    public void markErpSynced(ErpJob job) {
+        tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
+            if (t.getUpdatedAt().equals(job.updatedAt())) {
+                t.setErpSyncState(ErpSyncState.DONE);
+                t.setErpNextSyncAt(null);
+                t.setErpLastError(null);
+            } else {
+                t.setErpSyncAttempts(0);
+                t.setErpNextSyncAt(clock.instant());
+            }
+            repository.save(t);
+        }));
+    }
+
+    public void scheduleErpRetry(ErpJob job, String reason, Instant next) {
+        tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
+            t.setErpNextSyncAt(next);
+            t.setErpLastError(truncate(reason, 500));
+            repository.save(t);
+        }));
+    }
+
+    public void markErpFailed(ErpJob job, String reason) {
+        tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
+            t.setErpSyncState(ErpSyncState.FAILED);
+            t.setErpNextSyncAt(null);
+            t.setErpLastError(truncate(reason, 500));
+            repository.save(t);
+        }));
     }
 
     private static String truncate(String value, int max) {

@@ -28,4 +28,18 @@ public interface UaeTransactionRepository extends JpaRepository<UaeTransaction, 
                FOR UPDATE SKIP LOCKED
             """, nativeQuery = true)
     Optional<UaeTransaction> lockNextDue(@Param("now") Instant now);
+
+    /**
+     * Locks and returns the next row whose status must be copied to the source system's database. Same
+     * {@code SKIP LOCKED} pattern as {@link #lockNextDue}. Must run inside a transaction.
+     */
+    @Query(value = """
+            SELECT * FROM uae_einvoice_txn
+             WHERE erp_sync_state = 'PENDING'
+               AND erp_next_sync_at <= :now
+             ORDER BY erp_next_sync_at
+             LIMIT 1
+               FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<UaeTransaction> lockNextErpSync(@Param("now") Instant now);
 }

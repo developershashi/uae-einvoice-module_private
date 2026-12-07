@@ -20,6 +20,10 @@ CREATE TABLE IF NOT EXISTS public.uae_einvoice_txn (
     last_error              varchar(1000),
     compliance_status       varchar(32),
     delivery_status         varchar(32),
+    erp_sync_state          varchar(12),
+    erp_sync_attempts       integer      NOT NULL DEFAULT 0,
+    erp_next_sync_at        timestamptz,
+    erp_last_error          varchar(500),
     request_payload         text         NOT NULL,
     last_response           text,
     created_at              timestamptz  NOT NULL,
@@ -33,6 +37,9 @@ CREATE TABLE IF NOT EXISTS public.uae_einvoice_txn (
 -- Retry worker picks due work by (state, next_attempt_at).
 CREATE INDEX IF NOT EXISTS ix_uae_txn_state_next
     ON public.uae_einvoice_txn (state, next_attempt_at);
+-- ERP status-sync worker picks due rows by (erp_sync_state, erp_next_sync_at).
+CREATE INDEX IF NOT EXISTS ix_uae_txn_erp_sync
+    ON public.uae_einvoice_txn (erp_sync_state, erp_next_sync_at);
 -- Status API lookups by JFC document id.
 CREATE INDEX IF NOT EXISTS ix_uae_txn_doc_uuid
     ON public.uae_einvoice_txn (legal_entity_unit_code, document_uuid);
@@ -55,6 +62,16 @@ CREATE TABLE IF NOT EXISTS public.uae_einvoice_audit (
 CREATE INDEX IF NOT EXISTS ix_uae_audit_txn  ON public.uae_einvoice_audit (txn_id);
 CREATE INDEX IF NOT EXISTS ix_uae_audit_corr ON public.uae_einvoice_audit (correlation_id);
 
+-- Existing installation (tables created before the ERP sync was added):
+--   ALTER TABLE public.uae_einvoice_txn
+--     ADD COLUMN IF NOT EXISTS erp_sync_state varchar(12),
+--     ADD COLUMN IF NOT EXISTS erp_sync_attempts integer NOT NULL DEFAULT 0,
+--     ADD COLUMN IF NOT EXISTS erp_next_sync_at timestamptz,
+--     ADD COLUMN IF NOT EXISTS erp_last_error varchar(500);
+
 -- Ops helper: documents that need manual action.
 --   SELECT id, legal_entity_unit_code, document_no, attempt_count, last_error, updated_at
 --     FROM public.uae_einvoice_txn WHERE state = 'DEAD' ORDER BY updated_at;
+-- Ops helper: status copies to the source system's table that gave up.
+--   SELECT id, legal_entity_unit_code, document_no, erp_sync_attempts, erp_last_error
+--     FROM public.uae_einvoice_txn WHERE erp_sync_state = 'FAILED' ORDER BY updated_at;

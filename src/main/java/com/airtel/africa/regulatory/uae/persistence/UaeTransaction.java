@@ -87,6 +87,21 @@ public class UaeTransaction {
     @Column(name = "last_response", columnDefinition = "text")
     private String lastResponse;
 
+    /** Status copy into the source system's database: see {@link ErpSyncState}. Null = nothing to sync. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "erp_sync_state", length = 12)
+    private ErpSyncState erpSyncState;
+
+    @Column(name = "erp_sync_attempts", nullable = false)
+    private int erpSyncAttempts;
+
+    /** When the next sync attempt is due, or the lease expiry while one is running. */
+    @Column(name = "erp_next_sync_at")
+    private Instant erpNextSyncAt;
+
+    @Column(name = "erp_last_error", length = 500)
+    private String erpLastError;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
