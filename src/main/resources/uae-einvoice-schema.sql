@@ -43,6 +43,9 @@ CREATE INDEX IF NOT EXISTS ix_uae_txn_erp_sync
 -- Status API lookups by JFC document id.
 CREATE INDEX IF NOT EXISTS ix_uae_txn_doc_uuid
     ON public.uae_einvoice_txn (legal_entity_unit_code, document_uuid);
+-- JFC callbacks find the row by document id alone.
+CREATE INDEX IF NOT EXISTS ix_uae_txn_doc_uuid_only
+    ON public.uae_einvoice_txn (document_uuid);
 
 -- Append-only audit trail: source requests, JFC exchanges, retry and dead-letter events.
 CREATE TABLE IF NOT EXISTS public.uae_einvoice_audit (

@@ -17,6 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -199,6 +200,39 @@ public class TxnStore {
                     flagErpSync(t);
                     repository.save(t);
                 }));
+    }
+
+    /**
+     * Applies the status JFC reported in a callback to every row with this JFC document id (normally one).
+     * Only values that are present and different are written, so a repeated callback changes nothing and a
+     * callback that omits a block never wipes a known status. A changed row is queued for the source system.
+     *
+     * @return number of rows found for the document id (0 = unknown document)
+     */
+    public int recordCallbackStatus(String documentUuid, String compliance, String delivery) {
+        Integer found = tx.execute(status -> {
+            List<UaeTransaction> rows = repository.findByDocumentUuid(documentUuid);
+            for (UaeTransaction t : rows) {
+                boolean changed = false;
+                String newCompliance = truncate(compliance, 32);
+                if (newCompliance != null && !newCompliance.equals(t.getComplianceStatus())) {
+                    t.setComplianceStatus(newCompliance);
+                    changed = true;
+                }
+                String newDelivery = truncate(delivery, 32);
+                if (newDelivery != null && !newDelivery.equals(t.getDeliveryStatus())) {
+                    t.setDeliveryStatus(newDelivery);
+                    changed = true;
+                }
+                if (changed) {
+                    t.setUpdatedAt(clock.instant());
+                    flagErpSync(t);
+                    repository.save(t);
+                }
+            }
+            return rows.size();
+        });
+        return found == null ? 0 : found;
     }
 
     /** Queues a copy of this row's status to the source system, when that is configured for its source. */

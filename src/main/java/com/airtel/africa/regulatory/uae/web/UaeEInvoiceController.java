@@ -1,7 +1,6 @@
 package com.airtel.africa.regulatory.uae.web;
 
 import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
-import com.airtel.africa.regulatory.uae.exception.UaeException;
 import com.airtel.africa.regulatory.uae.service.CallerAuthorizer;
 import com.airtel.africa.regulatory.uae.service.CallerContext;
 import com.airtel.africa.regulatory.uae.service.InvoiceSubmissionService;
@@ -91,14 +90,10 @@ public class UaeEInvoiceController {
     }
 
     private static String utf8(byte[] body) {
-        if (body == null || body.length == 0) {
-            throw UaeException.malformedJson();
-        }
-        return new String(body, StandardCharsets.UTF_8);
+        return WebSupport.utf8(body);
     }
 
     private static String correlationId(HttpServletRequest request) {
-        Object id = request.getAttribute(CorrelationIdFilter.ATTRIBUTE);
-        return id == null ? CorrelationIdFilter.resolve(null) : id.toString();
+        return WebSupport.correlationId(request);
     }
 }

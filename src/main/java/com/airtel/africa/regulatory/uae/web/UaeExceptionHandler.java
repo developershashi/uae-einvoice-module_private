@@ -14,11 +14,11 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.List;
 
 /**
- * Renders errors of the UAE controller in the contract's format. Scoped to {@link UaeEInvoiceController}
- * only, so it never changes how any other regulator's API reports errors.
+ * Renders errors of the UAE controllers in the contract's format. Scoped to {@link UaeEInvoiceController} and
+ * {@link JfcCallbackController} only, so it never changes how any other regulator's API reports errors.
  */
 @Slf4j
-@RestControllerAdvice(assignableTypes = UaeEInvoiceController.class)
+@RestControllerAdvice(assignableTypes = {UaeEInvoiceController.class, JfcCallbackController.class})
 @Order(Ordered.HIGHEST_PRECEDENCE) // must win over kernel's global handler for this controller
 @ConditionalOnUaeEInvoice
 public class UaeExceptionHandler {

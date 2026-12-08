@@ -30,6 +30,33 @@ final class JsonSupport {
         }
     }
 
+    /**
+     * True when the dotted path (for example {@code Document.Seller.EndpointID}) exists and holds a value: not
+     * missing, not null, not blank text, and not an empty object or array.
+     */
+    static boolean hasValue(JsonNode root, String dottedPath) {
+        JsonNode node = root;
+        for (String segment : dottedPath.split("\\.")) {
+            node = node == null ? null : node.get(segment);
+            if (node == null || node.isNull()) {
+                return false;
+            }
+        }
+        if (node.isTextual()) {
+            return !node.asText().isBlank();
+        }
+        return !node.isContainerNode() || !node.isEmpty();
+    }
+
+    /** Text value at a dotted path (for example {@code compliance.status}), or null when absent or not a scalar. */
+    static String textAt(JsonNode root, String dottedPath) {
+        JsonNode node = root;
+        for (String segment : dottedPath.split("\\.")) {
+            node = node == null ? null : node.get(segment);
+        }
+        return node != null && node.isValueNode() && !node.isNull() ? node.asText() : null;
+    }
+
     /** Text value of a field, or null when absent, null or not a scalar. */
     static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);

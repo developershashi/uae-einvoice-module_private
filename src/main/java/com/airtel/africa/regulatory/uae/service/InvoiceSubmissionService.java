@@ -1,18 +1,21 @@
 package com.airtel.africa.regulatory.uae.service;
 
 import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
+import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties;
 import com.airtel.africa.regulatory.uae.exception.UaeException;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.util.List;
+
 /**
  * Submit invoice: {@code POST /v1/esb/ComplianceDeliveryV2}.
  *
- * <p>ESB checks only what it needs to track the document (well-formed JSON and {@code DocumentNo}) and the
- * duplicate rule; every other validation belongs to JFC. The body goes to JFC unchanged and the JFC answer
- * comes back unchanged.
+ * <p>ESB checks that the body is a JSON object, that {@code DocumentNo} is present, that every field listed in
+ * {@code uae.einvoice.request.mandatory-fields} is present, and the duplicate rule. All other validation
+ * belongs to JFC. The body goes to JFC unchanged and the JFC answer comes back unchanged.
  */
 @Slf4j
 @Service
@@ -25,15 +28,20 @@ public class InvoiceSubmissionService {
     private final TxnStore store;
     private final SubmissionExecutor executor;
     private final AuditTrail audit;
+    private final List<String> mandatoryFields;
 
-    public InvoiceSubmissionService(TxnStore store, SubmissionExecutor executor, AuditTrail audit) {
+    public InvoiceSubmissionService(TxnStore store, SubmissionExecutor executor, AuditTrail audit,
+                                    UaeEInvoiceProperties properties) {
         this.store = store;
         this.executor = executor;
         this.audit = audit;
+        this.mandatoryFields = properties.request().mandatoryFields();
     }
 
     public ProxyResult submit(CallerContext ctx, String body) {
-        String documentNo = extractDocumentNo(body);
+        JsonNode root = JsonSupport.parseObject(body).orElseThrow(UaeException::malformedJson);
+        String documentNo = extractDocumentNo(root);
+        requireMandatoryFields(root);
         log.info("Submit received corr={} source={} legalEntity={} doc={}", ctx.correlationId(),
                 ctx.sourceSystem(), ctx.legalEntityUnitCode(), documentNo);
 
@@ -66,9 +74,20 @@ public class InvoiceSubmissionService {
         };
     }
 
-    /** Reads Document.BasicInfo.DocumentNo; the only field ESB itself needs. */
-    static String extractDocumentNo(String body) {
-        JsonNode root = JsonSupport.parseObject(body).orElseThrow(UaeException::malformedJson);
+    /**
+     * Rejects the request with ESB-400-001 naming the first configured mandatory field that is missing or
+     * blank. Nothing is stored or sent to JFC in that case.
+     */
+    private void requireMandatoryFields(JsonNode root) {
+        for (String path : mandatoryFields) {
+            if (!JsonSupport.hasValue(root, path)) {
+                throw UaeException.missingField(path);
+            }
+        }
+    }
+
+    /** Reads Document.BasicInfo.DocumentNo, the key of the document. */
+    static String extractDocumentNo(JsonNode root) {
         String documentNo = JsonSupport.text(root.path("Document").path("BasicInfo"), "DocumentNo");
         if (!StringUtils.hasText(documentNo)) {
             throw UaeException.missingField(DOCUMENT_NO_PATH);

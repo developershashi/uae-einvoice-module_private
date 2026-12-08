@@ -14,6 +14,9 @@ public interface UaeTransactionRepository extends JpaRepository<UaeTransaction, 
 
     List<UaeTransaction> findByLegalEntityUnitCodeAndDocumentUuid(String legalEntityUnitCode, String documentUuid);
 
+    /** JFC callbacks carry only the document id, which is unique across legal entities. */
+    List<UaeTransaction> findByDocumentUuid(String documentUuid);
+
     /**
      * Locks and returns the next attempt that is due: a pending retry, or an attempt whose lease expired
      * (instance crashed mid-call). {@code SKIP LOCKED} lets several ESB instances work in parallel without

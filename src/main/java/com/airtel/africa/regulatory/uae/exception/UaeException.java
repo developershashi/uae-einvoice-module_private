@@ -74,6 +74,11 @@ public class UaeException extends BaseException {
                 "Source system '" + sourceSystem + "' is not registered in ESB");
     }
 
+    /** JFC callback without a valid shared secret. The reason is deliberately not revealed. */
+    public static UaeException callbackUnauthorized() {
+        return new UaeException(HttpStatus.UNAUTHORIZED, "ESB-401-002", null, "Callback authentication failed");
+    }
+
     /** Source system may not use the legal entity unit. */
     public static UaeException legalEntityNotAllowed(String sourceSystem, String legalEntityUnitCode) {
         return new UaeException(HttpStatus.FORBIDDEN, "ESB-403-001", "X-Legal-Entity-Unit-Code",

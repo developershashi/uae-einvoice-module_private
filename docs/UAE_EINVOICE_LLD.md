@@ -1,0 +1,299 @@
+# UAE E-Invoicing: Low Level Design (ESB to JFC Fatoora)
+
+| | |
+|---|---|
+| Service | `regulatory-service` (module: `com.airtel.africa.regulatory.uae`) |
+| Ticket / Branch | AAE-29851 / `feature/AAE-29851_uae_e_invoicing` |
+| Stack | Java 21, Spring Boot 3.2.4, Postgres (JPA), kernel lib |
+| Target | JFC Fatoora, Peppol, API v1.2 |
+| Sources | ERP, SV |
+| Switch | `regulatory.authority.provider=UAE` + profile `uae` (deploy on KE OpCo) |
+
+---
+
+## 1. Purpose
+
+ESB receives an e-invoice JSON from a source system (ERP or SV), forwards it **unchanged** to JFC, stores the
+state, retries technical failures, and returns JFC's response **unchanged**.
+
+Out of scope: building or signing the invoice, tax rules, field validation (JFC does that).
+
+## 2. Context
+
+```
+ERP / SV  -->  Kong (authN)  -->  ESB (this module)  -->  Proxy  -->  JFC Fatoora
+                                    |    ^
+                                    v    |
+                                 Postgres (txn, audit)
+                                    |
+                                    +--> ERP's own DB table (status copy, optional, off by default)
+```
+
+- Kong authenticates the caller. ESB only checks that the `X-Source-System` may use the `X-Legal-Entity-Unit-Code`.
+- ESB adds JFC headers (`x-api-key`, `secret-user`, `secret-password`, `legalentityunitcode`). Secrets come from env vars only.
+
+## 3. Design rules
+
+1. **Isolated:** all UAE code lives in one package and activates only when provider = UAE. MWRA, NG, TRA are untouched.
+2. **Passthrough:** body is handled as UTF-8 text and never mapped or changed. ESB reads `DocumentNo` and only checks that the fields in `uae.einvoice.request.mandatory-fields` are present; JFC does all other validation.
+3. **Kernel first:** `UaeException extends BaseException`; JFC is called through kernel `proxiedRestClient` (proxy, TLS, timeouts).
+4. **Retry only technical failures;** business rejects go back to the caller.
+5. **Everything durable in Postgres:** restart loses nothing.
+
+## 4. APIs (3 for sources, 1 for JFC callbacks)
+
+| # | Method | Path | Purpose |
+|---|---|---|---|
+| 1 | POST | `/v1/esb/ComplianceDeliveryV2` | Submit invoice |
+| 2 | POST | `/v1/esb/ComplianceDelivery/document_submissions/event/{eventType}` | Submit event (status/ack) |
+| 3 | GET | `/v1/esb/ComplianceDelivery/received_documents/scope/{scope}` | Query received documents |
+
+Required headers: `X-Source-System` (ERP/SV), `X-Legal-Entity-Unit-Code`, optional `X-Correlation-Id` (generated if absent).
+
+**JFC callback (JFC to ESB), off by default** (`uae.einvoice.callback.enabled=true`)
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/v1/esb/callbacks/jfc` | JFC reports a new compliance or delivery status of a document |
+
+- One endpoint for all events and legal entities. Caller is JFC, so no `X-Source-System`; JFC sends a shared secret in header `X-Callback-Secret` (name and secret are config; compared in constant time).
+- Flow: check secret (else 401 `ESB-401-002`), read JSON, take `documentUUID` and the two status blocks (paths are config), `TxnStore.recordCallbackStatus` updates every row with that document id, ERP sync is queued, audit `CALLBACK_RECEIVED`, answer `200 {correlationId, result}`.
+- Repeated callback: no change. Unknown document: `200` with `result=IGNORED`, audit `CALLBACK_UNKNOWN` (so JFC does not retry for ever). Missing document id: 400 `ESB-400-001`.
+- Copy to ERP (DB update) or SV (HTTP call) runs later in the background worker, never inside the callback.
+- Not built yet: the SV HTTP call (waiting for SV's endpoint details). A callback that arrives before ESB has stored the `documentUUID` of a just-submitted invoice is ignored; the submit response still carries its own status.
+- Needs JFC to confirm: whether it sends callbacks, body format, how it authenticates, retry rule, source IPs.
+
+## 5. Components
+
+| Package | Class | Job |
+|---|---|---|
+| `web` | `UaeEInvoiceController` | 3 endpoints, no logic |
+| `web` | `UaeExceptionHandler` | Maps errors to the standard body (highest precedence, UAE controller only) |
+| `web` | `CorrelationIdFilter` | Sets and propagates `correlationId` (MDC) |
+| `service` | `InvoiceSubmissionService` | Orchestrates: authorize, register, execute, respond |
+| `service` | `CallerAuthorizer` | Source system vs legal entity check (config) |
+| `service` | `TxnStore` | All DB state changes (register, final, retry, ERP sync) |
+| `service` | `DuplicatePolicy` | Decides if an existing document may be resent |
+| `service` | `SubmissionExecutor` | One JFC attempt, classify outcome, save result |
+| `service` | `OutcomeClassifier` | JFC response to ACCEPTED / REJECTED / RETRY / ERROR |
+| `service` | `RetryPolicy`, `RetryProcessor`, `RetryScheduler` | Backoff and background retry worker |
+| `service` | `JfcQueryService` | Received-documents query (GET) |
+| `service` | `AuditTrail` | Append-only audit rows |
+| `client` | `RestClientJfcClient` | Calls JFC via kernel `proxiedRestClient` |
+| `erp` | `ErpSyncProcessor`, `ErpStatusWriter`, `ErpSyncConfig` | Optional status copy to ERP table |
+| `persistence` | `UaeTransaction`, `UaeAuditLog` + repos | JPA entities |
+| `config` | `UaeEInvoiceProperties`, `UaeEInvoiceConfig` | Config records, beans |
+
+## 6. Submit flow
+
+```
+POST /ComplianceDeliveryV2
+ 1. CorrelationIdFilter           set correlationId
+ 2. CallerAuthorizer              source system allowed for legal entity? else 403
+ 3. Read Document.BasicInfo.DocumentNo   missing -> 400 ESB-400-001
+ 3b. Check request.mandatory-fields        first missing/blank field -> 400 ESB-400-001 (field = path)
+ 4. TxnStore.register()           insert row SUBMITTING
+                                  exists + not allowed to resend -> 409
+ 5. SubmissionExecutor            call JFC (kernel client)
+ 6. OutcomeClassifier decides:
+      JFC 2xx                     -> ACCEPTED   (store documentUUID)
+      JFC business reject (4xx)   -> REJECTED   (no retry)
+      technical failure           -> RETRY_PENDING (retry worker)
+      ESB/JFC platform problem    -> ERROR      (no retry)
+ 7. Return JFC body and status unchanged
+```
+
+For technical failure on the first call the caller gets JFC's/ESB's `502/503` body; retry continues in background.
+
+## 7. State machine (`TxnState`)
+
+```
+SUBMITTING --> ACCEPTED
+           --> REJECTED                       (fix data, resend same DocumentNo)
+           --> ERROR                          (resend allowed)
+           --> RETRY_PENDING <--> RETRYING --> ACCEPTED / REJECTED / ERROR
+                              --> DEAD        (retries exhausted)
+```
+
+In flight = `SUBMITTING`, `RETRYING` (a second submit is rejected with 409).
+
+## 8. Retry
+
+| Item | Value |
+|---|---|
+| Retried | IOException, timeout, HTTP 408/425/429/502/503/504, JFC Resend codes `W-50001`, `Y-60001`, `K-3000[1-8]`, `I-500-400` |
+| Never retried | Validation or business reject |
+| Attempts | `uae.einvoice.retry.max-attempts=4` (1 call + 3 retries) |
+| Delay | 1m, then x5 (about 1m, 5m, 25m), +/-20% jitter, cap 30m |
+| Window | 24h from first attempt |
+| Worker | Poll every 15s, `FOR UPDATE SKIP LOCKED`, lease 10m (safe with many instances) |
+| Exhausted | State `DEAD`, ERROR log, audit row |
+
+**After DEAD** (manual today): set `state='RETRY_PENDING', attempt_count=0, next_attempt_at=now()` for that row, or set `state='ERROR'` and let the source resend.
+
+**If our own Postgres is down:** no row exists, so no retry. Caller gets `503 ESB-503-001` and must resend.
+
+## 9. Duplicate guard
+
+Unique key `(legal_entity_unit_code, document_no)` plus `@Version` (race safe).
+
+| Existing state | Check on (default) | Check off |
+|---|---|---|
+| REJECTED, ERROR | resend allowed | allowed |
+| ACCEPTED, RETRY_PENDING, DEAD | 409 | allowed |
+| SUBMITTING, RETRYING | 409 | 409 |
+
+Flag: `uae.einvoice.duplicate.check-enabled` (open point with JFC).
+A resend re-opens the same row (attempts reset, old result cleared); history stays in audit.
+
+## 10. Database (Postgres, script `uae-einvoice-schema.sql`)
+
+**Databases used**
+
+| # | Database | Owner | Used for | Tables |
+|---|---|---|---|---|
+| 1 | Postgres (app main DB, `PostgresDBConfig`) | ESB | State, retry, dead-letter, audit | `uae_einvoice_txn`, `uae_einvoice_audit` |
+| 2 | ERP's own DB (optional, off) | ERP team | Copy of JFC result | ERP's table, we only `UPDATE` |
+
+Mongo, Redis, Kafka exist in the app but the UAE module does not use them.
+
+**ER diagram**
+
+```
+ uae_einvoice_txn  (1 row per invoice)              uae_einvoice_audit  (many rows per invoice)
++---------------------------------------+          +------------------------------------+
+| PK id                    varchar(36)  |<---------| id (PK)                bigint      |
+| UK legal_entity_unit_code varchar(64) |   1 : N  | FK txn_id              varchar(36) |
+| UK document_no           varchar(255) |          |    correlation_id      varchar(64) |
+|    version               bigint       |          |    source_system       varchar(64) |
+|    source_system         varchar(64)  |          |    legal_entity_unit_code          |
+|    correlation_id        varchar(64)  |          |    event               varchar(32) |
+|    state                 varchar(16)  |          |    http_status         integer     |
+|    attempt_count         integer      |          |    detail              varchar(1000)|
+|    first_attempt_at      timestamptz  |          |    payload             text        |
+|    next_attempt_at       timestamptz  |          |    created_at          timestamptz |
+|    last_http_status      integer      |          +------------------------------------+
+|    last_error            varchar(1000)|
+|    last_response         text         |          ERP's own table (external, optional)
+|    request_payload       text         |          +------------------------------------+
+|    document_uuid         varchar(64)  |  UPDATE  | <document_no col>   (key)          |
+|    compliance_status     varchar(32)  |--------->| <legal_entity col>  (key, optional)|
+|    delivery_status       varchar(32)  | by ERP   | <state col>, <compliance col>,     |
+|    erp_sync_state        varchar(12)  | sync     | <delivery col>, <uuid col>,        |
+|    erp_sync_attempts     integer      | worker   | <error col>, <updated_at col>      |
+|    erp_next_sync_at      timestamptz  |          +------------------------------------+
+|    erp_last_error        varchar(500) |
+|    created_at, updated_at timestamptz |
++---------------------------------------+
+UK = unique together (legal_entity_unit_code + document_no)
+```
+
+The link `txn_id` is logical (no database FK), so audit rows are never blocked or deleted with the invoice row.
+
+**`uae_einvoice_txn`** (one row per invoice)
+
+| Group | Columns |
+|---|---|
+| Identity | `id`, `source_system`, `legal_entity_unit_code`, `document_no`, `correlation_id` |
+| State | `state`, `attempt_count`, `first_attempt_at`, `next_attempt_at` |
+| JFC result | `document_uuid`, `compliance_status`, `delivery_status`, `last_http_status`, `last_error`, `last_response` |
+| Replay | `request_payload` (original request) |
+| ERP sync | `erp_sync_state`, `erp_sync_attempts`, `erp_next_sync_at`, `erp_last_error` |
+| Other | `version`, `created_at`, `updated_at` |
+
+Constraints/indexes: unique `(legal_entity_unit_code, document_no)`; `(state, next_attempt_at)`; `(erp_sync_state, erp_next_sync_at)`; `(legal_entity_unit_code, document_uuid)`.
+
+**`uae_einvoice_audit`** (append only): `txn_id`, `correlation_id`, `source_system`, `legal_entity_unit_code`, `event`, `http_status`, `detail`, `payload` (only if `audit.store-bodies=true`), `created_at`.
+
+Tables are created by the script, or by Hibernate when `ddl-auto=update`.
+
+## 11. Error response
+
+```json
+{ "correlationId": "...", "errors": [ { "code": "ESB-400-001", "field": "...", "description": "..." } ] }
+```
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| ESB-400-001..005 | 400 | Bad or missing request data / header |
+| ESB-401-001 | 401 | Unknown source system |
+| ESB-401-002 | 401 | JFC callback: wrong or missing secret |
+| ESB-403-001 | 403 | Source not allowed for this legal entity |
+| ESB-409-001 | 409 | Duplicate / in flight |
+| ESB-500-001 | 500 | Internal error |
+| ESB-502-001/002 | 502 | JFC unreachable or bad response |
+| ESB-503-001 | 503 | ESB database unavailable |
+
+JFC's own responses are returned as received (not wrapped).
+
+## 12. ERP status sync (optional, off)
+
+`uae.einvoice.erp-sync.enabled=false` by default. When on, a worker writes JFC result into the **ERP-provided table**.
+
+- Private Hikari pool `uae-erp-sync` (not a Spring `DataSource`), lazy start, so ESB boots even if ERP DB is down.
+- `UPDATE <table> SET <cols> WHERE <docNo> = ? [AND <entity> = ?]`; table and columns from config, validated by regex; values are bind parameters only.
+- Runs off the request path: a slow ERP DB never slows JFC calls.
+- Retry: 20 attempts, 30s x2 up to 15m, then `FAILED` + ERROR log. 0 rows updated counts as failure.
+- Pending: ERP DB type, URL, table, columns, status values. SV callbacks: details not received yet.
+
+## 13. Configuration (`application-uae.properties`)
+
+| Key | Default | Note |
+|---|---|---|
+| `regulatory.authority.provider` | | Must be `UAE` |
+| `uae.einvoice.jfc.base-url` | | JFC base URL |
+| `uae.einvoice.jfc.api-path` | `/api/v1.2/eInvoice` | |
+| `uae.einvoice.jfc.use-kernel-client` | `true` | `false` = dedicated client |
+| JFC credentials | env vars | `x-api-key`, `secret-user`, `secret-password` (per entity possible); never in files |
+| `uae.einvoice.sources.*` | | Allowed source system and legal entity pairs |
+| `uae.einvoice.callback.*` | off | Enable, secret header and secret (env), JSON paths of document id and statuses |
+| `uae.einvoice.request.mandatory-fields` | `Document.BasicInfo.DocumentNo`, `Document.Seller.EndpointID`, `Document.Buyer.EndpointID` | Dotted JSON paths that must be present and not blank. Add more when JFC confirms them |
+| `uae.einvoice.duplicate.check-enabled` | `true` | |
+| `uae.einvoice.retry.*` | see section 8 | |
+| `uae.einvoice.audit.store-bodies` | `true` | Bodies hold buyer/seller data; decide before go-live whether to keep true |
+| `uae.einvoice.erp-sync.*` | off | Section 12 |
+
+Kernel settings that apply to the JFC call: `restclient.proxy.enabled` (+ `PROXY_URL`, `PROXY_PORT`), `resttemplate.timeout.enabled`, `restclient.connection.timeout`, `restclient.read.timeout` (ms, global).
+Activate: `spring.profiles.active=<opco>,uae`.
+
+## 14. Logging
+
+- SLF4J with `correlationId` in MDC on every line; one line per attempt: txn, legal entity, doc, attempt, outcome.
+- ERROR level only for: `DEAD`, ERP sync `GAVE UP`, unexpected failures (alert on these).
+- Never log secrets. Kernel's request/response logger prints bodies and headers, so **verify** masking of `x-api-key`, `secret-user`, `secret-password` and buyer/seller data, and keep `persist.logs.to.*.db=false`.
+
+## 15. Security
+
+- Auth at Kong; ESB authorizes source to legal entity only (config, optional).
+- Secrets from env, never in repo or logs; `ErpDb.toString()` masks user and password.
+- No SQL from input: ERP table/column names regex-validated, values bound.
+- Redirects disabled on the dedicated client; JFC response never reflected into SQL or logs unmasked.
+
+## 16. Test and verify checklist
+
+1. App starts with provider UAE; log shows `JFC client = kernel proxiedRestClient`.
+2. Valid invoice: 200, row `ACCEPTED`, `document_uuid` set.
+3. Bad data: JFC reject returned as is, row `REJECTED`, then corrected resend works.
+4. Same `DocumentNo` twice (check on): second call 409.
+5. JFC down: row `RETRY_PENDING`, 3 retries, then `DEAD` + ERROR log.
+6. Two instances: no row processed twice.
+7. Logs: no secrets visible.
+
+## 17. Open points
+
+| # | Point | Owner |
+|---|---|---|
+| 1 | Duplicate rule: does JFC police duplicates itself? | JFC |
+| 2 | JFC Resend codes confirmed as retryable | JFC |
+| 3 | Service Accounting Code Scheme (contract inconsistent) | JFC |
+| 4 | One JFC API key for all legal entities? | JFC |
+| 5 | ERP DB, table, columns, status values, DB user, network | ERP team |
+| 6 | SV callback API (URL, body, auth, retry rules) | SV team |
+| 7 | DEAD replay API and DEAD alert | ESB (not built) |
+| 8 | KE OpCo proxy, certificate, kernel timeout and log masking | Platform |
+
+## 18. Known limits
+
+- JFC accepted but our DB write failed: caller gets JFC's answer, no retry.
+- Lease expiry during a slow attempt can resend once; JFC may answer duplicate.
+- Kernel timeouts are global; `resttemplate.timeout.enabled=false` means no timeout.

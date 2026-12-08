@@ -27,6 +27,8 @@ public class AuditTrail {
     public static final String DEAD_LETTERED = "DEAD_LETTERED";
     public static final String STATUS_CALL = "STATUS_CALL";
     public static final String RECEIVED_CALL = "RECEIVED_CALL";
+    public static final String CALLBACK_RECEIVED = "CALLBACK_RECEIVED";
+    public static final String CALLBACK_UNKNOWN = "CALLBACK_UNKNOWN";
 
     private final UaeAuditLogRepository repository;
     private final Clock clock;

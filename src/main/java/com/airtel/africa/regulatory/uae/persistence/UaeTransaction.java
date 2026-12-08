@@ -26,7 +26,8 @@ import java.time.Instant;
                 columnNames = {"legal_entity_unit_code", "document_no"}),
         indexes = {
                 @Index(name = "ix_uae_txn_state_next", columnList = "state,next_attempt_at"),
-                @Index(name = "ix_uae_txn_doc_uuid", columnList = "legal_entity_unit_code,document_uuid")})
+                @Index(name = "ix_uae_txn_doc_uuid", columnList = "legal_entity_unit_code,document_uuid"),
+                @Index(name = "ix_uae_txn_doc_uuid_only", columnList = "document_uuid")})
 @Getter
 @Setter
 @NoArgsConstructor
