@@ -17,7 +17,7 @@ public record UaeEInvoiceProperties(
         @DefaultValue RetryProperties retry,
         @DefaultValue DuplicateProperties duplicate,
         @DefaultValue AuditProperties audit,
-        @DefaultValue ErpSyncProperties erpSync,
+        @DefaultValue StatusSyncProperties statusSync,
         @DefaultValue RequestProperties request,
         @DefaultValue CallbackProperties callback,
         Map<String, SourceProperties> sources) {

@@ -5,8 +5,8 @@ import org.springframework.util.StringUtils;
 
 import java.time.Duration;
 
-/** Connection to the source system's database. The password has no default and is never printed. */
-public record ErpDbProperties(
+/** Connection to a source system's database. The password has no default and is never printed. */
+public record DbConnectionProperties(
         String url,
         String username,
         String password,
@@ -22,6 +22,6 @@ public record ErpDbProperties(
 
     @Override
     public String toString() {
-        return "ErpDb[url=" + url + ", username=****, password=****]";
+        return "Db[url=" + url + ", username=****, password=****]";
     }
 }

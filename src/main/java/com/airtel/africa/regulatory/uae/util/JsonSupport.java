@@ -57,6 +57,21 @@ public final class JsonSupport {
         return node != null && node.isValueNode() && !node.isNull() ? node.asText() : null;
     }
 
+    /**
+     * Value at a dotted path as text: a scalar as its text, an object or array as compact JSON, and null when
+     * the path is absent or holds null.
+     */
+    public static String valueAt(JsonNode root, String dottedPath) {
+        JsonNode node = root;
+        for (String segment : dottedPath.split("\\.")) {
+            node = node == null ? null : node.get(segment);
+        }
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        return node.isValueNode() ? node.asText() : node.toString();
+    }
+
     /** Text value of a field, or null when absent, null or not a scalar. */
     public static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);

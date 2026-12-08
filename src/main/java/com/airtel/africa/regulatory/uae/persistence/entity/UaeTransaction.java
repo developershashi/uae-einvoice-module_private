@@ -91,7 +91,7 @@ public class UaeTransaction {
     @Column(name = "last_response", columnDefinition = "text")
     private String lastResponse;
 
-    /** Status copy into the source system's database: see {@link SyncState}. Null = nothing to sync. */
+    /** Status copy into the source system: see {@link SyncState}. Null = nothing to sync. */
     @Enumerated(EnumType.STRING)
     @Column(name = "sync_state", length = 12)
     private SyncState syncState;

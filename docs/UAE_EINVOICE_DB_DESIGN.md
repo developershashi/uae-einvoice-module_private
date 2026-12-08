@@ -76,7 +76,7 @@ State `DEAD` is the dead-letter store, so there is no separate DLQ table.
 | `next_sync_at` | timestamptz | yes | Next ERP write time, or lease expiry |
 | `last_sync_error` | varchar(500) | yes | Last ERP write failure |
 | `created_at` | timestamptz | NO | Row creation |
-| `updated_at` | timestamptz | NO | Last change (also used as the data version for ERP sync) |
+| `updated_at` | timestamptz | NO | Last change (also used as the data version for status sync) |
 
 Constraints and indexes
 
@@ -86,7 +86,7 @@ Constraints and indexes
 | `uk_uae_einvoice_txn_entity_document_no` | UNIQUE (`legal_entity_unit_code`, `document_no`) | Duplicate guard |
 | `ck_uae_txn_state` | CHECK state IN (SUBMITTING, ACCEPTED, REJECTED, RETRY_PENDING, RETRYING, ERROR, DEAD) | Only valid states |
 | `ix_uae_txn_state_next_attempt` | (`state`, `next_attempt_at`) | Retry worker finds due rows |
-| `ix_uae_txn_sync_state_next` | (`sync_state`, `next_sync_at`) | ERP sync worker finds due rows |
+| `ix_uae_txn_sync_state_next` | (`sync_state`, `next_sync_at`) | status-sync worker finds due rows |
 | `ix_uae_txn_entity_document_uuid` | (`legal_entity_unit_code`, `document_uuid`) | Status call finds the row by JFC id |
 | `ix_uae_txn_document_uuid` | (`document_uuid`) | JFC callback finds the row by JFC id alone |
 
@@ -145,23 +145,23 @@ Indexes: `ix_uae_audit_txn_id` (`txn_id`), `ix_uae_audit_correlation_id` (`corre
 |---|---|---|---|
 | 1 | Submit API called | SELECT by (`legal_entity_unit_code`, `document_no`) | txn |
 | 2 | Document is new | INSERT row: `state=SUBMITTING`, `attempt_count=1`, `first_attempt_at=now`, `next_attempt_at=now+lease`, `request_payload` | txn |
-| 3 | Document exists and may be resent (REJECTED or ERROR; with duplicate check off: anything not in flight) | UPDATE (reopen): same as 2, old result and ERP sync fields cleared; `@Version` check fails if another request got there first | txn |
+| 3 | Document exists and may be resent (REJECTED or ERROR; with duplicate check off: anything not in flight) | UPDATE (reopen): same as 2, old result and sync fields cleared; `@Version` check fails if another request got there first | txn |
 | 4 | Document exists and may not be resent, or parallel submit | No change; caller gets 409 | audit INSERT only |
 | 5 | Request accepted for processing | INSERT `SOURCE_REQUEST` (payload only if enabled) | audit |
 | 6 | After every JFC call | INSERT `JFC_EXCHANGE` or `JFC_UNREACHABLE` | audit |
-| 7 | JFC accepted | UPDATE `state=ACCEPTED`, `document_uuid`, `compliance_status`, `delivery_status`, `last_response`, `next_attempt_at=null`; queue ERP sync | txn |
-| 8 | JFC rejected | UPDATE `state=REJECTED`, `last_error`, `last_response`, `next_attempt_at=null`; queue ERP sync | txn |
-| 9 | Platform or credential error | UPDATE `state=ERROR`, same fields; queue ERP sync | txn |
+| 7 | JFC accepted | UPDATE `state=ACCEPTED`, `document_uuid`, `compliance_status`, `delivery_status`, `last_response`, `next_attempt_at=null`; queue status sync | txn |
+| 8 | JFC rejected | UPDATE `state=REJECTED`, `last_error`, `last_response`, `next_attempt_at=null`; queue status sync | txn |
+| 9 | Platform or credential error | UPDATE `state=ERROR`, same fields; queue status sync | txn |
 | 10 | Technical failure, budget left | UPDATE `state=RETRY_PENDING`, `next_attempt_at=now+backoff`, `last_error`, `last_http_status`; INSERT `RETRY_SCHEDULED` | txn, audit |
 | 11 | Retry worker, every 15 s | SELECT rows with `state IN (RETRY_PENDING, RETRYING, SUBMITTING)` and `next_attempt_at <= now`, `FOR UPDATE SKIP LOCKED`, one at a time; UPDATE `state=RETRYING`, `attempt_count+1`, `next_attempt_at=now+lease` (also picks up rows whose instance crashed, after lease 10 m) | txn |
 | 12 | Retry fails again | Same as 10 | txn, audit |
-| 13 | Retry budget spent (4 attempts or 24 h) | UPDATE `state=DEAD`, `next_attempt_at=null`; INSERT `DEAD_LETTERED`; queue ERP sync; ERROR log | txn, audit |
-| 14 | Status/event API called | INSERT `STATUS_CALL`; then SELECT by (`legal_entity_unit_code`, `document_uuid`) and UPDATE `compliance_status`, `delivery_status`, `updated_at`; queue ERP sync (best effort) | audit, txn |
+| 13 | Retry budget spent (4 attempts or 24 h) | UPDATE `state=DEAD`, `next_attempt_at=null`; INSERT `DEAD_LETTERED`; queue status sync; ERROR log | txn, audit |
+| 14 | Status/event API called | INSERT `STATUS_CALL`; then SELECT by (`legal_entity_unit_code`, `document_uuid`) and UPDATE `compliance_status`, `delivery_status`, `updated_at`; queue status sync (best effort) | audit, txn |
 | 15 | Received-documents API called | INSERT `RECEIVED_CALL` (size only) | audit |
-| 15b | JFC callback received | SELECT by `document_uuid`; UPDATE `compliance_status`, `delivery_status`, `updated_at` only when a value is new; queue ERP sync; INSERT `CALLBACK_RECEIVED` (or `CALLBACK_UNKNOWN`) | txn, audit |
-| 16 | ERP sync queued (7, 8, 9, 13, 14) | UPDATE `sync_state=PENDING`, `sync_attempts=0`, `next_sync_at=now`, `last_sync_error=null` (only when ERP sync is enabled for that source system) | txn |
-| 17 | ERP sync worker, every 10 s | SELECT `sync_state='PENDING'` and `next_sync_at <= now`, `FOR UPDATE SKIP LOCKED`; UPDATE `sync_attempts+1`, `next_sync_at=now+lease` | txn |
-| 18 | ERP table written | `UPDATE <ERP table> ... WHERE <doc no> = ?` in ERP DB; success: `sync_state=DONE` (only if `updated_at` unchanged meanwhile, otherwise stays PENDING to copy the newer status) | ERP table, txn |
+| 15b | JFC callback received | SELECT by `document_uuid`; UPDATE `compliance_status`, `delivery_status`, `updated_at` only when a value is new; queue status sync; INSERT `CALLBACK_RECEIVED` (or `CALLBACK_UNKNOWN`) | txn, audit |
+| 16 | Status sync queued (7, 8, 9, 13, 14) | UPDATE `sync_state=PENDING`, `sync_attempts=0`, `next_sync_at=now`, `last_sync_error=null` (only when status sync is enabled for that source system) | txn |
+| 17 | Status-sync worker, every 10 s | SELECT `sync_state='PENDING'` and `next_sync_at <= now`, `FOR UPDATE SKIP LOCKED`; UPDATE `sync_attempts+1`, `next_sync_at=now+lease` | txn |
+| 18 | Status delivered | ERP: `UPDATE <ERP table> ... WHERE <doc no> = ?` in the ERP DB; SV: HTTP call to SV's URL; success: `sync_state=DONE` (only if `updated_at` unchanged meanwhile, otherwise stays PENDING to copy the newer status) | ERP table, txn |
 | 19 | ERP write fails or 0 rows | UPDATE `next_sync_at=now+backoff`, `last_sync_error`; after 20 attempts `sync_state=FAILED` + ERROR log | txn |
 | 20 | Manual (support), after fixing the cause | UPDATE DEAD row to `RETRY_PENDING` (section 8) | txn |
 

@@ -26,7 +26,7 @@ ERP / SV  -->  Kong (authN)  -->  ESB (this module)  -->  Proxy  -->  JFC Fatoor
                                     v    |
                                  Postgres (txn, audit)
                                     |
-                                    +--> ERP's own DB table (status copy, optional, off by default)
+                                    +--> ERP's DB table / SV's API (status delivery, per source, off by default)
 ```
 
 - Kong authenticates the caller. ESB only checks that the `X-Source-System` may use the `X-Legal-Entity-Unit-Code`.
@@ -57,7 +57,7 @@ Required headers: `X-Source-System` (ERP/SV), `X-Legal-Entity-Unit-Code`, option
 | POST | `/v1/jfc/callback` | JFC reports a new compliance or delivery status of a document |
 
 - One endpoint for all events and legal entities. Caller is JFC, so no `X-Source-System`. JFC is authenticated by the API gateway in front of ESB (OAuth bearer token, valid 180 s; gateway headers `ASP-OPCO`, `ASP-Consumer-Id`, `ASP-Consumer-Txn-Id`). The shared secret header `X-Callback-Secret` is optional: checked (constant time) only when `uae.einvoice.callback.secret` is set. ESB must be reachable only through the gateway when no secret is set.
-- Flow: check secret if configured (else 401 `ESB-401-002`), read JSON, take `documentUUID` and the two status blocks (paths are config), `TxnStore.recordCallbackStatus` updates every row with that document id, ERP sync is queued, audit `CALLBACK_RECEIVED`, answer `200 {correlationId, status:SUCCESS, code:UPDATED, message}`; every callback answer (success and error) uses the one `CallbackResponse` body.
+- Flow: check secret if configured (else 401 `ESB-401-002`), read JSON, take `documentUUID` and the two status blocks (paths are config), `TxnStore.recordCallbackStatus` updates every row with that document id, status sync is queued, audit `CALLBACK_RECEIVED`, answer `200 {correlationId, status:SUCCESS, code:UPDATED, message}`; every callback answer (success and error) uses the one `CallbackResponse` body.
 - Repeated callback: no change. Unknown document: `200` with `code=IGNORED`, audit `CALLBACK_UNKNOWN` (so JFC does not retry for ever). Missing document id: 400 `ESB-400-001`.
 - Copy to ERP (DB update) or SV (HTTP call) runs later in the background worker, never inside the callback.
 - Not built yet: the SV HTTP call (waiting for SV's endpoint details). A callback that arrives before ESB has stored the `documentUUID` of a just-submitted invoice is ignored; the submit response still carries its own status.
@@ -84,10 +84,10 @@ Everything is under `com.airtel.africa.regulatory.uae`. Layers call downwards on
 | `exception` | `UaeException`, `UaeExceptionHandler` | Errors raised by ESB and their JSON rendering |
 | `filter` | `CorrelationIdFilter` | Sets and propagates `correlationId` (MDC) |
 | `config` | `UaeEInvoiceConfig`, `ConditionalOnUaeEInvoice` | Bean wiring and the on/off switch |
-| `config.properties` | `UaeEInvoiceProperties` + one `*Properties` record per section (`Jfc`, `Retry`, `Request`, `Callback`, `ErpSync`, ...) | Typed, validated configuration |
+| `config.properties` | `UaeEInvoiceProperties` + one `*Properties` record per section (`Jfc`, `Retry`, `Request`, `Callback`, `StatusSync`, `SyncSource`, ...) | Typed, validated configuration |
 | `constants` | `UaeConstants`, `AuditEvent` | Header names, API paths, audit event names |
 | `util` | `JsonSupport`, `WebSupport` | Small helpers, private to this module |
-| `erp` | `ErpSyncProcessor`, `ErpStatusWriter`, `ErpSyncConfig` | Optional status copy to the ERP table |
+| `sync` | `StatusSyncProcessor`, `StatusSinks`, `StatusSink` (`DbStatusSink`, `HttpStatusSink`), `SyncFailure` | Delivers status to ERP (DB) and SV (API) |
 
 Why own `util` and not the shared `com.airtel.africa.regulatory.util`: the module stays isolated from the other
 regulators; shared utilities can change for their needs and break UAE without anyone noticing.
@@ -209,7 +209,7 @@ The link `txn_id` is logical (no database FK), so audit rows are never blocked o
 | State | `state`, `attempt_count`, `first_attempt_at`, `next_attempt_at` |
 | JFC result | `document_uuid`, `compliance_status`, `delivery_status`, `last_http_status`, `last_error`, `last_response` |
 | Replay | `request_payload` (original request) |
-| ERP sync | `sync_state`, `sync_attempts`, `next_sync_at`, `last_sync_error` |
+| Status sync | `sync_state`, `sync_attempts`, `next_sync_at`, `last_sync_error` |
 | Other | `version`, `created_at`, `updated_at` |
 
 Constraints/indexes: unique `(legal_entity_unit_code, document_no)`; `(state, next_attempt_at)`; `(sync_state, next_sync_at)`; `(legal_entity_unit_code, document_uuid)`.
@@ -237,15 +237,23 @@ Tables are created by the script, or by Hibernate when `ddl-auto=update`.
 
 JFC's own responses are returned as received (not wrapped).
 
-## 12. ERP status sync (optional, off)
+## 12. Status delivery to the source system (ERP database, SV API)
 
-`uae.einvoice.erp-sync.enabled=false` by default. When on, a worker writes JFC result into the **ERP-provided table**.
+After JFC answers, and again whenever a callback changes the status, ESB tells the system that sent the invoice. The source is the stored `source_system` (value of `X-Source-System`). One worker serves all sources; what differs is configuration under `uae.einvoice.status-sync.sources.<SOURCE>` (a new source = a new block, no code). Each source has its own `enabled` (default false).
 
-- Private Hikari pool `uae-erp-sync` (not a Spring `DataSource`), lazy start, so ESB boots even if ERP DB is down.
-- `UPDATE <table> SET <cols> WHERE <docNo> = ? [AND <entity> = ?]`; table and columns from config, validated by regex; values are bind parameters only.
-- Runs off the request path: a slow ERP DB never slows JFC calls.
-- Retry: 20 attempts, 30s x2 up to 15m, then `FAILED` + ERROR log. 0 rows updated counts as failure.
-- Pending: ERP DB type, URL, table, columns, status values. SV callbacks: details not received yet.
+| Source | `type` | What happens | Classes |
+|---|---|---|---|
+| ERP | `DB` | `UPDATE <table> SET <cols> WHERE <invoice-no column> = ? [AND <entity column> = ?]` on the ERP Oracle staging table (`BTVL.ASI_UAE_AR_INV_HDR_STG`) | `DbStatusSink` |
+| SV | `HTTP` | `POST`/`PUT` to SV's URL; body from `body-template` with `{{documentNo}}`-style placeholders; optional credential header | `HttpStatusSink` |
+
+Flow: `TxnStore.flagSync` marks the row `sync_state=PENDING` (only if that source is enabled) -> `StatusSyncProcessor` (every 10 s) claims a row (`SKIP LOCKED`, lease) -> `StatusSinks.forSource()` -> `sink.deliver(job)` -> `markSynced` / `scheduleSyncRetry` / `markSyncFailed`.
+
+- **ERP column mapping** (`...ERP.columns.<COLUMN>=<source>`): `@name` is an ESB value (`documentNo`, `legalEntityUnitCode`, `documentUuid`, `state`, `complianceStatus`, `deliveryStatus`, `error`, `correlationId`, `eventTime`); anything else is a dotted path in the stored JFC response document (for example `eDelivery.errors`; objects/arrays are written as JSON text, a missing value as NULL). The shipped config maps all 19 `RES_*` columns of `JFC_JSON_to_ERP_staging_maping.xlsx`.
+- Private Hikari pool `uae-sync-<SOURCE>` (not a Spring `DataSource`), lazy start, so ESB boots even if the ERP DB is down. Table and column names are validated by regex; values are bind parameters only.
+- SV: values are JSON-escaped; `{{jfcResponse}}` inserts JFC's answer as is. HTTP statuses in `success-statuses` end the job; `permanent-failure-statuses` (default 400, 404, 409, 422) give up at once; anything else, and network errors, are retried. Plain client (no OpCo proxy), credential and body are never logged.
+- Runs off the request path: a slow ERP DB or SV API never slows JFC calls or the callback answer.
+- Retry (all sources): 20 attempts, 30 s x2 up to 15 min, then `FAILED` + ERROR log. 0 rows updated in the ERP table counts as a failed attempt (retried).
+- Pending: the ERP column that identifies the row (`document-no-column`, env `UAE_ERP_KEY_COLUMN`); ERP status values if they want codes instead of JFC text; SV URL, authentication, body.
 
 ## 13. Configuration (`application-uae.properties`)
 
@@ -262,7 +270,7 @@ JFC's own responses are returned as received (not wrapped).
 | `uae.einvoice.duplicate.check-enabled` | `true` | |
 | `uae.einvoice.retry.*` | see section 8 | |
 | `uae.einvoice.audit.store-bodies` | `true` | Bodies hold buyer/seller data; decide before go-live whether to keep true |
-| `uae.einvoice.erp-sync.*` | off | Section 12 |
+| `uae.einvoice.status-sync.*` | off | Section 12 (ERP database, SV API) |
 
 Kernel settings that apply to the JFC call: `restclient.proxy.enabled` (+ `PROXY_URL`, `PROXY_PORT`), `resttemplate.timeout.enabled`, `restclient.connection.timeout`, `restclient.read.timeout` (ms, global).
 Activate: `spring.profiles.active=<opco>,uae`.
@@ -270,7 +278,7 @@ Activate: `spring.profiles.active=<opco>,uae`.
 ## 14. Logging
 
 - SLF4J with `correlationId` in MDC on every line; one line per attempt: txn, legal entity, doc, attempt, outcome.
-- ERROR level only for: `DEAD`, ERP sync `GAVE UP`, unexpected failures (alert on these).
+- ERROR level only for: `DEAD`, status sync `GAVE UP`, unexpected failures (alert on these).
 - Never log secrets. Kernel's request/response logger prints bodies and headers, so **verify** masking of `x-api-key`, `secret-user`, `secret-password` and buyer/seller data, and keep `persist.logs.to.*.db=false`.
 
 ## 15. Security
@@ -298,7 +306,7 @@ Activate: `spring.profiles.active=<opco>,uae`.
 | 2 | JFC Resend codes confirmed as retryable | JFC |
 | 3 | Service Accounting Code Scheme (contract inconsistent) | JFC |
 | 4 | One JFC API key for all legal entities? | JFC |
-| 5 | ERP DB, table, columns, status values, DB user, network | ERP team |
+| 5 | ERP: invoice-number column of the staging table, DB password, network ESB to 172.23.120.18:1524 | ERP team, DevOps |
 | 6 | SV callback API (URL, body, auth, retry rules) | SV team |
 | 7 | DEAD replay API and DEAD alert | ESB (not built) |
 | 8 | KE OpCo proxy, certificate, kernel timeout and log masking | Platform |

@@ -4,7 +4,7 @@ import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
 import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
 import com.airtel.africa.regulatory.uae.exception.UaeException;
 import com.airtel.africa.regulatory.uae.model.CallerContext;
-import com.airtel.africa.regulatory.uae.model.ErpJob;
+import com.airtel.africa.regulatory.uae.model.SyncJob;
 import com.airtel.africa.regulatory.uae.model.SyncState;
 import com.airtel.africa.regulatory.uae.model.Outcome;
 import com.airtel.africa.regulatory.uae.model.Registration;
@@ -126,7 +126,7 @@ public class TxnStore {
             UaeTransaction t = repository.findById(txnId).orElseThrow();
             apply(t, state, outcome, responseBody);
             t.setNextAttemptAt(null);
-            flagErpSync(t);
+            flagSync(t);
             repository.save(t);
         });
     }
@@ -187,7 +187,7 @@ public class TxnStore {
                     t.setComplianceStatus(truncate(compliance, 32));
                     t.setDeliveryStatus(truncate(delivery, 32));
                     t.setUpdatedAt(clock.instant());
-                    flagErpSync(t);
+                    flagSync(t);
                     repository.save(t);
                 }));
     }
@@ -216,7 +216,7 @@ public class TxnStore {
                 }
                 if (changed) {
                     t.setUpdatedAt(clock.instant());
-                    flagErpSync(t);
+                    flagSync(t);
                     repository.save(t);
                 }
             }
@@ -225,9 +225,9 @@ public class TxnStore {
         return found == null ? 0 : found;
     }
 
-    /** Queues a copy of this row's status to the source system, when that is configured for its source. */
-    private void flagErpSync(UaeTransaction t) {
-        if (!properties.erpSync().appliesTo(t.getSourceSystem())) {
+    /** Queues delivery of this row's status to its source system, when that is configured for the source. */
+    private void flagSync(UaeTransaction t) {
+        if (!properties.statusSync().appliesTo(t.getSourceSystem())) {
             return;
         }
         t.setSyncState(SyncState.PENDING);
@@ -236,28 +236,29 @@ public class TxnStore {
         t.setLastSyncError(null);
     }
 
-    /** Claims the next status copy for this instance and leases it. */
-    public Optional<ErpJob> claimNextErpSync() {
-        Optional<ErpJob> job = tx.execute(status -> {
+    /** Claims the next status delivery for this instance and leases it. */
+    public Optional<SyncJob> claimNextSync() {
+        Optional<SyncJob> job = tx.execute(status -> {
             Instant now = clock.instant();
             return repository.lockNextSync(now).map(t -> {
                 t.setSyncAttempts(t.getSyncAttempts() + 1);
-                t.setNextSyncAt(now.plus(properties.erpSync().lease()));
+                t.setNextSyncAt(now.plus(properties.statusSync().lease()));
                 // updatedAt is left alone: it is the version of the data the job carries
                 repository.save(t);
-                return new ErpJob(t.getId(), t.getLegalEntityUnitCode(), t.getDocumentNo(), t.getCorrelationId(),
-                        t.getState(), t.getComplianceStatus(), t.getDeliveryStatus(), t.getDocumentUuid(),
-                        t.getLastError(), t.getSyncAttempts(), t.getUpdatedAt());
+                return new SyncJob(t.getId(), t.getSourceSystem(), t.getLegalEntityUnitCode(), t.getDocumentNo(),
+                        t.getCorrelationId(), t.getState(), t.getComplianceStatus(), t.getDeliveryStatus(),
+                        t.getDocumentUuid(), t.getLastError(), t.getLastResponse(), t.getSyncAttempts(),
+                        t.getUpdatedAt());
             });
         });
         return job == null ? Optional.empty() : job;
     }
 
     /**
-     * Marks the copy done, unless the row changed while it was being written: then it stays pending so the
-     * newer status is copied as well.
+     * Marks the delivery done, unless the row changed while it was being delivered: then it stays pending so
+     * the newer status is delivered as well.
      */
-    public void markErpSynced(ErpJob job) {
+    public void markSynced(SyncJob job) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
             if (t.getUpdatedAt().equals(job.updatedAt())) {
                 t.setSyncState(SyncState.DONE);
@@ -271,7 +272,7 @@ public class TxnStore {
         }));
     }
 
-    public void scheduleErpRetry(ErpJob job, String reason, Instant next) {
+    public void scheduleSyncRetry(SyncJob job, String reason, Instant next) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
             t.setNextSyncAt(next);
             t.setLastSyncError(truncate(reason, 500));
@@ -279,7 +280,7 @@ public class TxnStore {
         }));
     }
 
-    public void markErpFailed(ErpJob job, String reason) {
+    public void markSyncFailed(SyncJob job, String reason) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
             t.setSyncState(SyncState.FAILED);
             t.setNextSyncAt(null);
