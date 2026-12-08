@@ -37,7 +37,7 @@ public class RetryPolicy {
      * @param now            current time
      * @return delay before the next attempt, or empty when no further attempt is allowed
      */
-    public Optional<Duration> nextDelay(int attemptsMade, Instant firstAttemptAt, Instant now) {
+    public Optional<Duration> delayBeforeNextAttempt(int attemptsMade, Instant firstAttemptAt, Instant now) {
         if (!config.enabled() || attemptsMade >= config.maxAttempts()) {
             return Optional.empty();
         }

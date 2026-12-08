@@ -28,7 +28,7 @@ public class RetryScheduler implements SchedulingConfigurer {
             log.warn("UAE e-invoice retry is DISABLED: technical failures will not be retried");
             return;
         }
-        registrar.addFixedDelayTask(processor::processDue, retry.pollInterval());
+        registrar.addFixedDelayTask(processor::retryDueSubmissions, retry.pollInterval());
         log.info("UAE e-invoice retry worker runs every {} (max {} attempts within {})", retry.pollInterval(),
                 retry.maxAttempts(), retry.window());
     }

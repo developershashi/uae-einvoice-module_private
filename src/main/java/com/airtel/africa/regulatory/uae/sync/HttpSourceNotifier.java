@@ -1,7 +1,7 @@
 package com.airtel.africa.regulatory.uae.sync;
 
 import com.airtel.africa.regulatory.uae.config.properties.SyncSourceProperties;
-import com.airtel.africa.regulatory.uae.model.SyncJob;
+import com.airtel.africa.regulatory.uae.model.StatusSyncJob;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -20,7 +20,7 @@ import java.util.regex.Matcher;
  * body. This client is deliberately plain (no OpCo proxy): the source systems are internal.
  */
 @Slf4j
-public class HttpStatusSink implements StatusSink {
+public class HttpSourceNotifier implements SourceSystemNotifier {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -30,7 +30,7 @@ public class HttpStatusSink implements StatusSink {
     private final HttpMethod method;
     private final int errorMaxLength;
 
-    public HttpStatusSink(String sourceName, SyncSourceProperties config, int errorMaxLength) {
+    public HttpSourceNotifier(String sourceName, SyncSourceProperties config, int errorMaxLength) {
         this.config = config;
         this.errorMaxLength = errorMaxLength;
         this.url = URI.create(config.url());
@@ -43,8 +43,8 @@ public class HttpStatusSink implements StatusSink {
     }
 
     @Override
-    public void deliver(SyncJob job) {
-        String body = render(job);
+    public void notifyStatus(StatusSyncJob job) {
+        String body = buildRequestBody(job);
         int status;
         try {
             status = client.method(method).uri(url)
@@ -57,19 +57,19 @@ public class HttpStatusSink implements StatusSink {
                     .body(body)
                     .exchange((request, response) -> response.getStatusCode().value());
         } catch (RestClientException e) {
-            throw SyncFailure.retryable("Source API not reachable: " + e.getClass().getSimpleName() + ": "
+            throw NotificationFailure.retryable("Source API not reachable: " + e.getClass().getSimpleName() + ": "
                     + e.getMessage());
         }
         if (config.successStatuses().contains(status)) {
             return;
         }
         String reason = "Source API answered HTTP " + status;
-        throw config.permanentFailureStatuses().contains(status) ? SyncFailure.permanent(reason)
-                : SyncFailure.retryable(reason);
+        throw config.permanentFailureStatuses().contains(status) ? NotificationFailure.permanent(reason)
+                : NotificationFailure.retryable(reason);
     }
 
     /** Fills the placeholders; values are JSON-escaped, {@code jfcResponse} is inserted as is (null if none). */
-    String render(SyncJob job) {
+    String buildRequestBody(StatusSyncJob job) {
         Matcher m = SyncSourceProperties.PLACEHOLDER.matcher(config.bodyTemplate());
         StringBuilder out = new StringBuilder();
         while (m.find()) {
@@ -79,7 +79,7 @@ public class HttpStatusSink implements StatusSink {
             if ("jfcResponse".equals(name)) {
                 text = value == null || value.isBlank() ? "null" : value;
             } else {
-                text = escape("error".equals(name) ? truncate(value) : value);
+                text = escapeForJson("error".equals(name) ? truncateError(value) : value);
             }
             m.appendReplacement(out, Matcher.quoteReplacement(text));
         }
@@ -87,7 +87,7 @@ public class HttpStatusSink implements StatusSink {
         return out.toString();
     }
 
-    private static String escape(String value) {
+    private static String escapeForJson(String value) {
         if (value == null) {
             return "";
         }
@@ -99,7 +99,7 @@ public class HttpStatusSink implements StatusSink {
         }
     }
 
-    private String truncate(String value) {
+    private String truncateError(String value) {
         return value == null || value.length() <= errorMaxLength ? value : value.substring(0, errorMaxLength);
     }
 }

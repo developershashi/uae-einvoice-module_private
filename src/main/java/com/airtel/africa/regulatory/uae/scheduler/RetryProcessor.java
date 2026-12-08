@@ -32,16 +32,16 @@ public class RetryProcessor {
     }
 
     /** Processes up to {@code max-per-run} due attempts. Never throws: the scheduler must keep running. */
-    public void processDue() {
+    public void retryDueSubmissions() {
         int processed = 0;
         try {
             while (processed < maxPerRun) {
-                Optional<RetryJob> job = store.claimNextDue();
+                Optional<RetryJob> job = store.claimNextDueRetry();
                 if (job.isEmpty()) {
                     break;
                 }
                 processed++;
-                run(job.get());
+                retryOne(job.get());
             }
         } catch (RuntimeException e) {
             log.error("Retry run failed after {} attempt(s): {}", processed, e.toString(), e);
@@ -51,12 +51,12 @@ public class RetryProcessor {
         }
     }
 
-    private void run(RetryJob job) {
+    private void retryOne(RetryJob job) {
         MDC.put("correlationId", String.valueOf(job.correlationId()));
         try {
             log.info("Retrying txn={} legalEntity={} doc={} attempt={}", job.txnId(), job.legalEntityUnitCode(),
                     job.documentNo(), job.attemptNo());
-            executor.execute(new Attempt(job.txnId(), job.sourceSystem(),
+            executor.attemptSubmission(new Attempt(job.txnId(), job.sourceSystem(),
                     job.legalEntityUnitCode(), job.correlationId(), job.documentNo(), job.payload(),
                     job.attemptNo(), job.firstAttemptAt()));
         } catch (RuntimeException e) {

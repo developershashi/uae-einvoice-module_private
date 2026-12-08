@@ -48,7 +48,7 @@ public class JfcCallbackController {
     public ResponseEntity<CallbackResponse> receive(@RequestBody(required = false) byte[] body,
                                                HttpServletRequest request) {
         String correlationId = WebSupport.correlationId(request);
-        CallbackResult result = service.handle(correlationId, request.getHeader(secretHeader),
+        CallbackResult result = service.applyCallback(correlationId, request.getHeader(secretHeader),
                 WebSupport.utf8(body));
         return ResponseEntity.ok(CallbackResponse.success(correlationId, result));
     }

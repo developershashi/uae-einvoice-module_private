@@ -51,7 +51,7 @@ public class InvoiceSubmissionServiceImpl implements InvoiceSubmissionService {
     }
 
     @Override
-    public ProxyResult submit(CallerContext ctx, String body) {
+    public ProxyResult submitInvoice(CallerContext ctx, String body) {
         JsonNode root = JsonSupport.parseObject(body).orElseThrow(UaeException::malformedJson);
         String documentNo = extractDocumentNo(root);
         requireMandatoryFields(root);
@@ -60,7 +60,7 @@ public class InvoiceSubmissionServiceImpl implements InvoiceSubmissionService {
 
         Registration reg;
         try {
-            reg = store.register(ctx, documentNo, body);
+            reg = store.registerSubmission(ctx, documentNo, body);
         } catch (UaeException e) {
             audit.record(null, ctx.correlationId(), ctx.sourceSystem(), ctx.legalEntityUnitCode(),
                     AuditEvent.SOURCE_REQUEST, e.status().value(), "rejected " + e.code() + " doc=" + documentNo, null);
@@ -69,7 +69,7 @@ public class InvoiceSubmissionServiceImpl implements InvoiceSubmissionService {
         audit.record(reg.txnId(), ctx.correlationId(), ctx.sourceSystem(), ctx.legalEntityUnitCode(),
                 AuditEvent.SOURCE_REQUEST, null, "doc=" + documentNo, body);
 
-        AttemptResult result = executor.execute(new Attempt(reg.txnId(),
+        AttemptResult result = executor.attemptSubmission(new Attempt(reg.txnId(),
                 ctx.sourceSystem(), ctx.legalEntityUnitCode(), ctx.correlationId(), documentNo, body,
                 reg.attemptNo(), reg.firstAttemptAt()));
         return toResponse(result);

@@ -9,11 +9,11 @@ import com.airtel.africa.regulatory.uae.model.JfcResponse;
 public interface JfcClient {
 
     /** {@code POST /ComplianceDeliveryV2}. */
-    JfcResponse submit(String legalEntityUnitCode, String jsonBody);
+    JfcResponse submitInvoice(String legalEntityUnitCode, String jsonBody);
 
     /** {@code POST /ComplianceDelivery/document_submissions/event/{eventType}}. */
-    JfcResponse status(String legalEntityUnitCode, String eventType, String jsonBody);
+    JfcResponse queryDocumentStatus(String legalEntityUnitCode, String eventType, String jsonBody);
 
     /** {@code GET /ComplianceDelivery/received_documents/scope/{scope}}. */
-    JfcResponse receivedDocuments(String legalEntityUnitCode, String scope);
+    JfcResponse fetchReceivedDocuments(String legalEntityUnitCode, String scope);
 }

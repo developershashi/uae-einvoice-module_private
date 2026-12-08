@@ -52,8 +52,8 @@ public class SubmissionExecutor {
         this.metrics = metrics;
     }
 
-    public AttemptResult execute(Attempt a) {
-        AttemptResult called = callJfc(a);
+    public AttemptResult attemptSubmission(Attempt a) {
+        AttemptResult called = callJfcAndClassify(a);
         JfcResponse response = called.response();
         Outcome outcome = called.outcome();
         String body = response == null ? null : response.body();
@@ -61,17 +61,17 @@ public class SubmissionExecutor {
         boolean deadLettered = false;
         try {
             switch (outcome.kind()) {
-                case ACCEPTED -> store.markFinal(a.txnId(), TxnState.ACCEPTED, outcome, body);
-                case REJECTED -> store.markFinal(a.txnId(), TxnState.REJECTED, outcome, body);
-                case PLATFORM_ERROR -> store.markFinal(a.txnId(), TxnState.ERROR, outcome, body);
+                case ACCEPTED -> store.recordFinalOutcome(a.txnId(), TxnState.ACCEPTED, outcome, body);
+                case REJECTED -> store.recordFinalOutcome(a.txnId(), TxnState.REJECTED, outcome, body);
+                case PLATFORM_ERROR -> store.recordFinalOutcome(a.txnId(), TxnState.ERROR, outcome, body);
                 case CREDENTIAL_ERROR -> {
                     log.error("ALERT JFC rejected the ESB credentials txn={} legalEntity={} corr={}", a.txnId(),
                             a.legalEntityUnitCode(), a.correlationId());
-                    store.markFinal(a.txnId(), TxnState.ERROR, outcome, body);
+                    store.recordFinalOutcome(a.txnId(), TxnState.ERROR, outcome, body);
                 }
                 case TECHNICAL -> {
                     Instant now = clock.instant();
-                    Optional<Duration> delay = retryPolicy.nextDelay(a.attemptNo(), a.firstAttemptAt(), now);
+                    Optional<Duration> delay = retryPolicy.delayBeforeNextAttempt(a.attemptNo(), a.firstAttemptAt(), now);
                     if (delay.isPresent()) {
                         store.scheduleRetry(a.txnId(), outcome, body, now.plus(delay.get()));
                         retryScheduled = true;
@@ -79,7 +79,7 @@ public class SubmissionExecutor {
                                 AuditEvent.RETRY_SCHEDULED, null,
                                 "attempt=" + a.attemptNo() + " next in " + delay.get(), null);
                     } else {
-                        store.markDead(a.txnId(), outcome, body);
+                        store.moveToDeadLetter(a.txnId(), outcome, body);
                         deadLettered = true;
                         audit.record(a.txnId(), a.correlationId(), a.sourceSystem(), a.legalEntityUnitCode(),
                                 AuditEvent.DEAD_LETTERED, null,
@@ -108,9 +108,9 @@ public class SubmissionExecutor {
     }
 
     /** Calls JFC once and classifies the answer; a connectivity failure becomes a TECHNICAL outcome. */
-    private AttemptResult callJfc(Attempt a) {
+    private AttemptResult callJfcAndClassify(Attempt a) {
         try {
-            JfcResponse response = jfc.submit(a.legalEntityUnitCode(), a.payload());
+            JfcResponse response = jfc.submitInvoice(a.legalEntityUnitCode(), a.payload());
             Outcome outcome = classifier.classify(response);
             audit.record(a.txnId(), a.correlationId(), a.sourceSystem(), a.legalEntityUnitCode(),
                     AuditEvent.JFC_EXCHANGE, response.status(), "attempt=" + a.attemptNo() + " " + outcome.detail(),

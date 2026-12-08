@@ -56,7 +56,7 @@ public class UaeEInvoiceController {
             @RequestBody(required = false) byte[] body,
             HttpServletRequest request) {
         CallerContext ctx = authorizer.authorize(sourceSystem, legalEntityUnitCode, correlationId(request));
-        return respond(submissionService.submit(ctx, utf8(body)));
+        return respond(submissionService.submitInvoice(ctx, utf8(body)));
     }
 
     @Operation(summary = "Get the compliance or delivery status of a submitted document",
@@ -70,7 +70,7 @@ public class UaeEInvoiceController {
             @RequestBody(required = false) byte[] body,
             HttpServletRequest request) {
         CallerContext ctx = authorizer.authorize(sourceSystem, legalEntityUnitCode, correlationId(request));
-        return respond(queryService.status(ctx, eventType, utf8(body)));
+        return respond(queryService.queryDocumentStatus(ctx, eventType, utf8(body)));
     }
 
     @Operation(summary = "Retrieve purchase (supplier) invoices received by JFC",
@@ -83,7 +83,7 @@ public class UaeEInvoiceController {
             @RequestHeader(value = UaeConstants.HEADER_LEGAL_ENTITY, required = false) String legalEntityUnitCode,
             HttpServletRequest request) {
         CallerContext ctx = authorizer.authorize(sourceSystem, legalEntityUnitCode, correlationId(request));
-        return respond(queryService.receivedDocuments(ctx, scope));
+        return respond(queryService.fetchReceivedDocuments(ctx, scope));
     }
 
     private static ResponseEntity<byte[]> respond(ProxyResult result) {

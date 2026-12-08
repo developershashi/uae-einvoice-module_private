@@ -42,7 +42,7 @@ public class RestClientJfcClient implements JfcClient {
     }
 
     @Override
-    public JfcResponse submit(String legalEntityUnitCode, String jsonBody) {
+    public JfcResponse submitInvoice(String legalEntityUnitCode, String jsonBody) {
         SubmitOptionsProperties o = jfc.submitOptions();
         return call("POST", SUBMIT_PATH, legalEntityUnitCode, () -> restClient.post()
                 .uri(uriBuilder -> uriBuilder.path(jfc.apiPath() + SUBMIT_PATH)
@@ -57,7 +57,7 @@ public class RestClientJfcClient implements JfcClient {
     }
 
     @Override
-    public JfcResponse status(String legalEntityUnitCode, String eventType, String jsonBody) {
+    public JfcResponse queryDocumentStatus(String legalEntityUnitCode, String eventType, String jsonBody) {
         return call("POST", STATUS_PATH, legalEntityUnitCode, () -> restClient.post()
                 .uri(jfc.apiPath() + STATUS_PATH, eventType)
                 .headers(jfcHeaders(legalEntityUnitCode))
@@ -65,7 +65,7 @@ public class RestClientJfcClient implements JfcClient {
     }
 
     @Override
-    public JfcResponse receivedDocuments(String legalEntityUnitCode, String scope) {
+    public JfcResponse fetchReceivedDocuments(String legalEntityUnitCode, String scope) {
         return call("GET", RECEIVED_PATH, legalEntityUnitCode, () -> restClient.get()
                 .uri(jfc.apiPath() + RECEIVED_PATH, scope)
                 .headers(jfcHeaders(legalEntityUnitCode)));

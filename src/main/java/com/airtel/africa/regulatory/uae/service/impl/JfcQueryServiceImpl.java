@@ -47,13 +47,13 @@ public class JfcQueryServiceImpl implements JfcQueryService {
 
     /** {@code POST /v1/jfc/ComplianceDelivery/document_submissions/event/{eventType}}. */
     @Override
-    public ProxyResult status(CallerContext ctx, String eventType, String body) {
+    public ProxyResult queryDocumentStatus(CallerContext ctx, String eventType, String body) {
         if (!EVENT_TYPES.contains(eventType)) {
             throw UaeException.invalidParameter("eventType", "Must be one of " + EVENT_TYPES);
         }
         JsonNode request = JsonSupport.parseObject(body).orElseThrow(UaeException::malformedJson);
 
-        JfcResponse response = call(ctx, () -> jfc.status(ctx.legalEntityUnitCode(), eventType, body));
+        JfcResponse response = call(ctx, () -> jfc.queryDocumentStatus(ctx.legalEntityUnitCode(), eventType, body));
         audit.record(null, ctx.correlationId(), ctx.sourceSystem(), ctx.legalEntityUnitCode(),
                 AuditEvent.STATUS_CALL, response.status(), "event=" + eventType, response.body());
         ProxyResult result = toResult(ctx, response);
@@ -63,11 +63,11 @@ public class JfcQueryServiceImpl implements JfcQueryService {
 
     /** {@code GET /v1/jfc/ComplianceDelivery/received_documents/scope/{scope}}. */
     @Override
-    public ProxyResult receivedDocuments(CallerContext ctx, String scope) {
+    public ProxyResult fetchReceivedDocuments(CallerContext ctx, String scope) {
         if (scope == null || !SCOPE.matcher(scope).matches()) {
             throw UaeException.invalidParameter("scope", "Must be 1 to 128 characters: letters, digits, '.', '_' or '-'");
         }
-        JfcResponse response = call(ctx, () -> jfc.receivedDocuments(ctx.legalEntityUnitCode(), scope));
+        JfcResponse response = call(ctx, () -> jfc.fetchReceivedDocuments(ctx.legalEntityUnitCode(), scope));
         // Bodies carry Base64 invoices and can be large: audit only the size, never the content.
         audit.record(null, ctx.correlationId(), ctx.sourceSystem(), ctx.legalEntityUnitCode(),
                 AuditEvent.RECEIVED_CALL, response.status(), "bytes=" + response.body().length(), null);
@@ -109,7 +109,7 @@ public class JfcQueryServiceImpl implements JfcQueryService {
         try {
             Optional<JsonNode> document = JsonSupport.firstDocument(response.body());
             if (document.isPresent()) {
-                store.recordStatus(ctx.legalEntityUnitCode(), documentUuid,
+                store.recordStatusFromStatusApi(ctx.legalEntityUnitCode(), documentUuid,
                         JsonSupport.text(document.get().path("compliance"), "status"),
                         JsonSupport.text(document.get().path("eDelivery"), "status"));
             }

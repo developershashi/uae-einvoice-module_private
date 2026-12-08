@@ -5,16 +5,16 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * One status that must be delivered to a source system (ERP database or SV API). Carries everything a sink may
- * need so the sink never reads ESB's own database.
+ * One status that must be delivered to a source system (ERP database or SV API). Carries everything a notifier may
+ * need so the notifier never reads ESB's own database.
  *
  * @param jfcResponse the last JFC answer stored for the document, as JFC sent it (may be null)
  */
-public record SyncJob(String txnId, String sourceSystem, String legalEntityUnitCode, String documentNo,
+public record StatusSyncJob(String txnId, String sourceSystem, String legalEntityUnitCode, String documentNo,
                       String correlationId, TxnState state, String complianceStatus, String deliveryStatus,
                       String documentUuid, String error, String jfcResponse, int attemptNo, Instant updatedAt) {
 
-    /** Names a sink configuration may use as the source of a value (DB: {@code @name}, HTTP: {@code {{name}}}). */
+    /** Names a notifier configuration may use as the source of a value (DB: {@code @name}, HTTP: {@code {{name}}}). */
     public static final Set<String> VALUE_NAMES = Set.of("documentNo", "legalEntityUnitCode", "documentUuid",
             "state", "complianceStatus", "deliveryStatus", "error", "correlationId", "eventTime", "jfcResponse");
 

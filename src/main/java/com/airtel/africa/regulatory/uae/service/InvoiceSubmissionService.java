@@ -17,5 +17,5 @@ public interface InvoiceSubmissionService {
      *
      * @throws com.airtel.africa.regulatory.uae.exception.UaeException for a bad request, a duplicate, or when JFC cannot be used
      */
-    ProxyResult submit(CallerContext ctx, String body);
+    ProxyResult submitInvoice(CallerContext ctx, String body);
 }

@@ -56,7 +56,7 @@ public class JfcCallbackServiceImpl implements JfcCallbackService {
     }
 
     @Override
-    public CallbackResult handle(String correlationId, String suppliedSecret, String body) {
+    public CallbackResult applyCallback(String correlationId, String suppliedSecret, String body) {
         authenticate(suppliedSecret, correlationId);
 
         JsonNode root = JsonSupport.parseObject(body).orElseThrow(UaeException::malformedJson);
@@ -72,7 +72,7 @@ public class JfcCallbackServiceImpl implements JfcCallbackService {
         String delivery = JsonSupport.textAt(document, config.deliveryStatusPath());
         String event = JsonSupport.textAt(document, config.eventTypePath());
 
-        int found = store.recordCallbackStatus(documentUuid, compliance, delivery);
+        int found = store.applyCallbackStatus(documentUuid, compliance, delivery);
         String detail = "uuid=" + documentUuid + " event=" + event + " compliance=" + compliance
                 + " delivery=" + delivery;
         if (found == 0) {

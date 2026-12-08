@@ -1,6 +1,6 @@
 package com.airtel.africa.regulatory.uae.config.properties;
 
-import com.airtel.africa.regulatory.uae.model.SyncJob;
+import com.airtel.africa.regulatory.uae.model.StatusSyncJob;
 import com.airtel.africa.regulatory.uae.model.TxnState;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.util.Assert;
@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
  * against a strict identifier pattern, so configuration can never carry SQL.
  *
  * <p>DB: {@code columns} maps a target column to where its value comes from: {@code @name} is an ESB value
- * (see {@link SyncJob#VALUE_NAMES}), anything else is a dotted path inside the JFC response document, for
+ * (see {@link StatusSyncJob#VALUE_NAMES}), anything else is a dotted path inside the JFC response document, for
  * example {@code compliance.errors}. HTTP: {@code body-template} may contain {@code {{name}}} placeholders;
  * values are JSON-escaped, {@code {{jfcResponse}}} is inserted as is.
  */
@@ -102,9 +102,9 @@ public record SyncSourceProperties(
             Assert.isTrue(COLUMN.matcher(column).matches(),
                     "status-sync DB source: column '" + column + "' is not a plain identifier");
             boolean ok = source != null && (source.startsWith("@")
-                    ? SyncJob.VALUE_NAMES.contains(source.substring(1)) : JSON_PATH.matcher(source).matches());
+                    ? StatusSyncJob.VALUE_NAMES.contains(source.substring(1)) : JSON_PATH.matcher(source).matches());
             Assert.isTrue(ok, "status-sync DB source: column '" + column + "' has an invalid value source '"
-                    + source + "' (use @" + SyncJob.VALUE_NAMES + " or a dotted JSON path)");
+                    + source + "' (use @" + StatusSyncJob.VALUE_NAMES + " or a dotted JSON path)");
         });
     }
 
@@ -118,9 +118,9 @@ public record SyncSourceProperties(
         Assert.hasText(bodyTemplate, "status-sync HTTP source: body-template must be set");
         Matcher m = PLACEHOLDER.matcher(bodyTemplate);
         while (m.find()) {
-            Assert.isTrue(SyncJob.VALUE_NAMES.contains(m.group(1)),
+            Assert.isTrue(StatusSyncJob.VALUE_NAMES.contains(m.group(1)),
                     "status-sync HTTP source: unknown placeholder {{" + m.group(1) + "}}; allowed: "
-                            + SyncJob.VALUE_NAMES);
+                            + StatusSyncJob.VALUE_NAMES);
         }
         Assert.isTrue(StringUtils.hasText(authHeader) == StringUtils.hasText(authValue),
                 "status-sync HTTP source: auth-header and auth-value must be set together");

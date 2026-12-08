@@ -1,6 +1,6 @@
 package com.airtel.africa.regulatory.uae.persistence.entity;
 
-import com.airtel.africa.regulatory.uae.model.SyncState;
+import com.airtel.africa.regulatory.uae.model.StatusSyncState;
 import com.airtel.africa.regulatory.uae.model.TxnState;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -91,10 +91,10 @@ public class UaeTransaction {
     @Column(name = "last_response", columnDefinition = "text")
     private String lastResponse;
 
-    /** Status copy into the source system: see {@link SyncState}. Null = nothing to sync. */
+    /** Status copy into the source system: see {@link StatusSyncState}. Null = nothing to sync. */
     @Enumerated(EnumType.STRING)
     @Column(name = "sync_state", length = 12)
-    private SyncState syncState;
+    private StatusSyncState syncState;
 
     @Column(name = "sync_attempts", nullable = false)
     private int syncAttempts;

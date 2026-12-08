@@ -13,5 +13,5 @@ public interface JfcCallbackService {
      * @param suppliedSecret value of the secret header, null when absent
      * @throws com.airtel.africa.regulatory.uae.exception.UaeException when the secret is wrong or the body is not usable
      */
-    CallbackResult handle(String correlationId, String suppliedSecret, String body);
+    CallbackResult applyCallback(String correlationId, String suppliedSecret, String body);
 }

@@ -4,8 +4,8 @@ import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
 import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
 import com.airtel.africa.regulatory.uae.exception.UaeException;
 import com.airtel.africa.regulatory.uae.model.CallerContext;
-import com.airtel.africa.regulatory.uae.model.SyncJob;
-import com.airtel.africa.regulatory.uae.model.SyncState;
+import com.airtel.africa.regulatory.uae.model.StatusSyncJob;
+import com.airtel.africa.regulatory.uae.model.StatusSyncState;
 import com.airtel.africa.regulatory.uae.model.Outcome;
 import com.airtel.africa.regulatory.uae.model.Registration;
 import com.airtel.africa.regulatory.uae.model.RetryJob;
@@ -53,13 +53,13 @@ public class TxnStore {
      * Registers a submission and marks it {@code SUBMITTING}. Creates the row, or re-opens a document that
      * may be corrected and resent. Throws {@link UaeException#duplicate(String)} when it may not.
      */
-    public Registration register(CallerContext ctx, String documentNo, String payload) {
+    public Registration registerSubmission(CallerContext ctx, String documentNo, String payload) {
         boolean check = properties.duplicate().checkEnabled();
         Optional<UaeTransaction> existing = repository.findByLegalEntityUnitCodeAndDocumentNo(
                 ctx.legalEntityUnitCode(), documentNo);
         if (existing.isEmpty()) {
             try {
-                return tx.execute(status -> insertNew(ctx, documentNo, payload));
+                return tx.execute(status -> createTransaction(ctx, documentNo, payload));
             } catch (DataIntegrityViolationException race) {
                 existing = repository.findByLegalEntityUnitCodeAndDocumentNo(ctx.legalEntityUnitCode(), documentNo);
                 if (existing.isEmpty()) {
@@ -69,7 +69,7 @@ public class TxnStore {
         }
         String id = existing.get().getId();
         try {
-            return tx.execute(status -> reopen(id, ctx, documentNo, payload, check));
+            return tx.execute(status -> reopenForResubmission(id, ctx, documentNo, payload, check));
         } catch (ObjectOptimisticLockingFailureException concurrent) {
             log.warn("Concurrent submission of legalEntity={} doc={} corr={}", ctx.legalEntityUnitCode(),
                     documentNo, ctx.correlationId());
@@ -77,29 +77,29 @@ public class TxnStore {
         }
     }
 
-    private Registration insertNew(CallerContext ctx, String documentNo, String payload) {
+    private Registration createTransaction(CallerContext ctx, String documentNo, String payload) {
         Instant now = clock.instant();
         UaeTransaction t = new UaeTransaction();
         t.setId(UUID.randomUUID().toString());
         t.setLegalEntityUnitCode(ctx.legalEntityUnitCode());
         t.setDocumentNo(documentNo);
         t.setCreatedAt(now);
-        begin(t, ctx, payload, now);
+        resetForNewSubmission(t, ctx, payload, now);
         repository.saveAndFlush(t);
         return new Registration(t.getId(), t.getAttemptCount(), t.getFirstAttemptAt());
     }
 
-    private Registration reopen(String id, CallerContext ctx, String documentNo, String payload, boolean check) {
+    private Registration reopenForResubmission(String id, CallerContext ctx, String documentNo, String payload, boolean check) {
         UaeTransaction t = repository.findById(id).orElseThrow();
         if (!t.getState().mayResubmit(check)) {
             throw UaeException.duplicate(documentNo);
         }
-        begin(t, ctx, payload, clock.instant());
+        resetForNewSubmission(t, ctx, payload, clock.instant());
         repository.saveAndFlush(t);
         return new Registration(t.getId(), t.getAttemptCount(), t.getFirstAttemptAt());
     }
 
-    private void begin(UaeTransaction t, CallerContext ctx, String payload, Instant now) {
+    private void resetForNewSubmission(UaeTransaction t, CallerContext ctx, String payload, Instant now) {
         t.setSourceSystem(ctx.sourceSystem());
         t.setCorrelationId(ctx.correlationId());
         t.setRequestPayload(payload);
@@ -121,12 +121,12 @@ public class TxnStore {
     }
 
     /** Records the final result of an attempt that is not retried. */
-    public void markFinal(String txnId, TxnState state, Outcome outcome, String responseBody) {
+    public void recordFinalOutcome(String txnId, TxnState state, Outcome outcome, String responseBody) {
         tx.executeWithoutResult(status -> {
             UaeTransaction t = repository.findById(txnId).orElseThrow();
-            apply(t, state, outcome, responseBody);
+            applyOutcome(t, state, outcome, responseBody);
             t.setNextAttemptAt(null);
-            flagSync(t);
+            queueStatusSync(t);
             repository.save(t);
         });
     }
@@ -135,18 +135,18 @@ public class TxnStore {
     public void scheduleRetry(String txnId, Outcome outcome, String responseBody, Instant nextAttemptAt) {
         tx.executeWithoutResult(status -> {
             UaeTransaction t = repository.findById(txnId).orElseThrow();
-            apply(t, TxnState.RETRY_PENDING, outcome, responseBody);
+            applyOutcome(t, TxnState.RETRY_PENDING, outcome, responseBody);
             t.setNextAttemptAt(nextAttemptAt);
             repository.save(t);
         });
     }
 
     /** Dead-letters a document whose retry budget is spent. */
-    public void markDead(String txnId, Outcome outcome, String responseBody) {
-        markFinal(txnId, TxnState.DEAD, outcome, responseBody);
+    public void moveToDeadLetter(String txnId, Outcome outcome, String responseBody) {
+        recordFinalOutcome(txnId, TxnState.DEAD, outcome, responseBody);
     }
 
-    private void apply(UaeTransaction t, TxnState state, Outcome o, String responseBody) {
+    private void applyOutcome(UaeTransaction t, TxnState state, Outcome o, String responseBody) {
         t.setState(state);
         t.setLastHttpStatus(o.httpStatus() == 0 ? null : o.httpStatus());
         t.setLastError(state == TxnState.ACCEPTED ? null : truncate(o.detail(), 1000));
@@ -163,7 +163,7 @@ public class TxnStore {
      * Claims the next due attempt for this instance: a pending retry, or an attempt whose lease expired
      * because an instance died mid-call. Counts the attempt and leases the row.
      */
-    public Optional<RetryJob> claimNextDue() {
+    public Optional<RetryJob> claimNextDueRetry() {
         Optional<RetryJob> job = tx.execute(status -> {
             Instant now = clock.instant();
             return repository.lockNextDue(now).map(t -> {
@@ -180,14 +180,14 @@ public class TxnStore {
     }
 
     /** Best effort: remembers the latest status JFC reported for a document. */
-    public void recordStatus(String legalEntityUnitCode, String documentUuid, String compliance, String delivery) {
+    public void recordStatusFromStatusApi(String legalEntityUnitCode, String documentUuid, String compliance, String delivery) {
         tx.executeWithoutResult(status -> repository
                 .findByLegalEntityUnitCodeAndDocumentUuid(legalEntityUnitCode, documentUuid)
                 .forEach(t -> {
                     t.setComplianceStatus(truncate(compliance, 32));
                     t.setDeliveryStatus(truncate(delivery, 32));
                     t.setUpdatedAt(clock.instant());
-                    flagSync(t);
+                    queueStatusSync(t);
                     repository.save(t);
                 }));
     }
@@ -199,7 +199,7 @@ public class TxnStore {
      *
      * @return number of rows found for the document id (0 = unknown document)
      */
-    public int recordCallbackStatus(String documentUuid, String compliance, String delivery) {
+    public int applyCallbackStatus(String documentUuid, String compliance, String delivery) {
         Integer found = tx.execute(status -> {
             List<UaeTransaction> rows = repository.findByDocumentUuid(documentUuid);
             for (UaeTransaction t : rows) {
@@ -216,7 +216,7 @@ public class TxnStore {
                 }
                 if (changed) {
                     t.setUpdatedAt(clock.instant());
-                    flagSync(t);
+                    queueStatusSync(t);
                     repository.save(t);
                 }
             }
@@ -226,26 +226,26 @@ public class TxnStore {
     }
 
     /** Queues delivery of this row's status to its source system, when that is configured for the source. */
-    private void flagSync(UaeTransaction t) {
+    private void queueStatusSync(UaeTransaction t) {
         if (!properties.statusSync().appliesTo(t.getSourceSystem())) {
             return;
         }
-        t.setSyncState(SyncState.PENDING);
+        t.setSyncState(StatusSyncState.PENDING);
         t.setSyncAttempts(0);
         t.setNextSyncAt(clock.instant());
         t.setLastSyncError(null);
     }
 
     /** Claims the next status delivery for this instance and leases it. */
-    public Optional<SyncJob> claimNextSync() {
-        Optional<SyncJob> job = tx.execute(status -> {
+    public Optional<StatusSyncJob> claimNextStatusSync() {
+        Optional<StatusSyncJob> job = tx.execute(status -> {
             Instant now = clock.instant();
             return repository.lockNextSync(now).map(t -> {
                 t.setSyncAttempts(t.getSyncAttempts() + 1);
                 t.setNextSyncAt(now.plus(properties.statusSync().lease()));
                 // updatedAt is left alone: it is the version of the data the job carries
                 repository.save(t);
-                return new SyncJob(t.getId(), t.getSourceSystem(), t.getLegalEntityUnitCode(), t.getDocumentNo(),
+                return new StatusSyncJob(t.getId(), t.getSourceSystem(), t.getLegalEntityUnitCode(), t.getDocumentNo(),
                         t.getCorrelationId(), t.getState(), t.getComplianceStatus(), t.getDeliveryStatus(),
                         t.getDocumentUuid(), t.getLastError(), t.getLastResponse(), t.getSyncAttempts(),
                         t.getUpdatedAt());
@@ -258,10 +258,10 @@ public class TxnStore {
      * Marks the delivery done, unless the row changed while it was being delivered: then it stays pending so
      * the newer status is delivered as well.
      */
-    public void markSynced(SyncJob job) {
+    public void markStatusSynced(StatusSyncJob job) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
             if (t.getUpdatedAt().equals(job.updatedAt())) {
-                t.setSyncState(SyncState.DONE);
+                t.setSyncState(StatusSyncState.DONE);
                 t.setNextSyncAt(null);
                 t.setLastSyncError(null);
             } else {
@@ -272,7 +272,7 @@ public class TxnStore {
         }));
     }
 
-    public void scheduleSyncRetry(SyncJob job, String reason, Instant next) {
+    public void scheduleStatusSyncRetry(StatusSyncJob job, String reason, Instant next) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
             t.setNextSyncAt(next);
             t.setLastSyncError(truncate(reason, 500));
@@ -280,9 +280,9 @@ public class TxnStore {
         }));
     }
 
-    public void markSyncFailed(SyncJob job, String reason) {
+    public void markStatusSyncFailed(StatusSyncJob job, String reason) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
-            t.setSyncState(SyncState.FAILED);
+            t.setSyncState(StatusSyncState.FAILED);
             t.setNextSyncAt(null);
             t.setLastSyncError(truncate(reason, 500));
             repository.save(t);

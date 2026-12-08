@@ -2,7 +2,7 @@ package com.airtel.africa.regulatory.uae.sync;
 
 import com.airtel.africa.regulatory.uae.config.properties.DbConnectionProperties;
 import com.airtel.africa.regulatory.uae.config.properties.SyncSourceProperties;
-import com.airtel.africa.regulatory.uae.model.SyncJob;
+import com.airtel.africa.regulatory.uae.model.StatusSyncJob;
 import com.airtel.africa.regulatory.uae.util.JsonSupport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.zaxxer.hikari.HikariConfig;
@@ -26,7 +26,7 @@ import java.util.Map;
  * shows up as a retried delivery, never as a failed JFC call.
  */
 @Slf4j
-public class DbStatusSink implements StatusSink, AutoCloseable {
+public class DatabaseSourceNotifier implements SourceSystemNotifier, AutoCloseable {
 
     private final SyncSourceProperties config;
     private final HikariDataSource dataSource;
@@ -35,7 +35,7 @@ public class DbStatusSink implements StatusSink, AutoCloseable {
     private final List<Map.Entry<String, String>> sources;
     private final int errorMaxLength;
 
-    public DbStatusSink(String sourceName, SyncSourceProperties config, int errorMaxLength) {
+    public DatabaseSourceNotifier(String sourceName, SyncSourceProperties config, int errorMaxLength) {
         this.config = config;
         this.errorMaxLength = errorMaxLength;
         DbConnectionProperties db = config.db();
@@ -72,11 +72,11 @@ public class DbStatusSink implements StatusSink, AutoCloseable {
     }
 
     @Override
-    public void deliver(SyncJob job) {
+    public void notifyStatus(StatusSyncJob job) {
         JsonNode document = JsonSupport.firstDocument(job.jfcResponse()).orElse(null);
         List<Object> args = new ArrayList<>();
         for (Map.Entry<String, String> column : sources) {
-            args.add(valueOf(column.getValue(), job, document));
+            args.add(resolveColumnValue(column.getValue(), job, document));
         }
         args.add(job.documentNo());
         if (StringUtils.hasText(config.legalEntityColumn())) {
@@ -86,25 +86,25 @@ public class DbStatusSink implements StatusSink, AutoCloseable {
         try {
             rows = jdbc.update(sql, args.toArray());
         } catch (DataAccessException e) {
-            throw SyncFailure.retryable("Source database: " + e.getClass().getSimpleName() + ": "
+            throw NotificationFailure.retryable("Source database: " + e.getClass().getSimpleName() + ": "
                     + e.getMostSpecificCause().getMessage());
         }
         if (rows == 0) {
-            throw SyncFailure.retryable("Source system has no row for this document");
+            throw NotificationFailure.retryable("Source system has no row for this document");
         }
     }
 
     /** {@code @name} is an ESB value; anything else is a dotted path in the JFC response document. */
-    private String valueOf(String source, SyncJob job, JsonNode document) {
+    private String resolveColumnValue(String source, StatusSyncJob job, JsonNode document) {
         if (source.startsWith("@")) {
             String name = source.substring(1);
             String value = job.value(name, config.stateValues());
-            return "error".equals(name) ? truncate(value) : value;
+            return "error".equals(name) ? truncateError(value) : value;
         }
         return document == null ? null : JsonSupport.valueAt(document, source);
     }
 
-    private String truncate(String value) {
+    private String truncateError(String value) {
         return value == null || value.length() <= errorMaxLength ? value : value.substring(0, errorMaxLength);
     }
 
