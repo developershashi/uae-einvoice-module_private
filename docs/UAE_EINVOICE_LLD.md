@@ -30,7 +30,7 @@ ERP / SV  -->  Kong (authN)  -->  ESB (this module)  -->  Proxy  -->  JFC Fatoor
 ```
 
 - Kong authenticates the caller. ESB only checks that the `X-Source-System` may use the `X-Legal-Entity-Unit-Code`.
-- ESB adds JFC headers (`x-api-key`, `secret-user`, `secret-password`, `legalentityunitcode`). Secrets come from env vars only.
+- ESB adds JFC headers (`x-api-key`, `secret-user`, `secret-password`, `legalentityunitcode`). Secrets are set in the deployed `application-uae-uat.properties` (prod: `application-uae-prod.properties`) (never committed).
 
 ## 3. Design rules
 
@@ -253,9 +253,11 @@ Flow: `TxnStore.queueStatusSync` marks the row `sync_state=PENDING` (only if tha
 - SV: values are JSON-escaped; `{{jfcResponse}}` inserts JFC's answer as is. HTTP statuses in `success-statuses` end the job; `permanent-failure-statuses` (default 400, 404, 409, 422) give up at once; anything else, and network errors, are retried. Plain client (no OpCo proxy), credential and body are never logged.
 - Runs off the request path: a slow ERP DB or SV API never slows JFC calls or the callback answer.
 - Retry (all sources): 20 attempts, 30 s x2 up to 15 min, then `FAILED` + ERROR log. 0 rows updated in the ERP table counts as a failed attempt (retried).
-- Pending: the ERP column that identifies the row (`document-no-column`, env `UAE_ERP_KEY_COLUMN`); ERP status values if they want codes instead of JFC text; SV URL, authentication, body.
+- Pending: the ERP column that identifies the row (`status-sync.sources.ERP.document-no-column`); ERP status values if they want codes instead of JFC text; SV URL, authentication, body.
 
-## 13. Configuration (`application-uae.properties`)
+## 13. Configuration (`application-uae-uat.properties`; production: `application-uae-prod.properties`)
+
+One complete file per environment, no shared base file: `application-uae-uat.properties` holds every UAE setting for UAT (JFC staging URL and credentials, ERP UAT database and column mapping, SV, legal entities, retry, switches). Production gets its own `application-uae-prod.properties` (copy, then change the environment values).
 
 | Key | Default | Note |
 |---|---|---|
@@ -263,9 +265,9 @@ Flow: `TxnStore.queueStatusSync` marks the row `sync_state=PENDING` (only if tha
 | `uae.einvoice.jfc.base-url` | | JFC base URL |
 | `uae.einvoice.jfc.api-path` | `/api/v1.2/eInvoice` | |
 | `uae.einvoice.jfc.use-kernel-client` | `true` | `false` = dedicated client |
-| JFC credentials | env vars | `x-api-key`, `secret-user`, `secret-password` (per entity possible); never in files |
+| JFC credentials | empty in repo, filled in the deployed file | `x-api-key`, `secret-user`, `secret-password` (per entity possible); never commit real values |
 | `uae.einvoice.sources.*` | | Allowed source system and legal entity pairs |
-| `uae.einvoice.callback.*` | off | Enable, secret header and secret (env), JSON paths of document id and statuses |
+| `uae.einvoice.callback.*` | off | Enable, optional secret header and secret, JSON paths of document id and statuses |
 | `uae.einvoice.request.mandatory-fields` | `Document.BasicInfo.DocumentNo`, `Document.Seller.EndpointID`, `Document.Buyer.EndpointID` | Dotted JSON paths that must be present and not blank. Add more when JFC confirms them |
 | `uae.einvoice.duplicate.check-enabled` | `true` | |
 | `uae.einvoice.retry.*` | see section 8 | |
@@ -273,7 +275,7 @@ Flow: `TxnStore.queueStatusSync` marks the row `sync_state=PENDING` (only if tha
 | `uae.einvoice.status-sync.*` | off | Section 12 (ERP database, SV API) |
 
 Kernel settings that apply to the JFC call: `restclient.proxy.enabled` (+ `PROXY_URL`, `PROXY_PORT`), `resttemplate.timeout.enabled`, `restclient.connection.timeout`, `restclient.read.timeout` (ms, global).
-Activate: `spring.profiles.active=<opco>,uae`.
+Activate: `spring.profiles.active=<opco>,uae-uat` (UAE profile last so it wins over the OpCo profile; the service refuses to start while the JFC credentials are empty).
 
 ## 14. Logging
 
@@ -284,7 +286,7 @@ Activate: `spring.profiles.active=<opco>,uae`.
 ## 15. Security
 
 - Auth at Kong; ESB authorizes source to legal entity only (config, optional).
-- Secrets from env, never in repo or logs; `ErpDb.toString()` masks user and password.
+- Secrets only in the deployed config, never committed, never in logs; `ErpDb.toString()` masks user and password.
 - No SQL from input: ERP table/column names regex-validated, values bound.
 - Redirects disabled on the dedicated client; JFC response never reflected into SQL or logs unmasked.
 
