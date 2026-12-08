@@ -39,11 +39,11 @@ public interface UaeTransactionRepository extends JpaRepository<UaeTransaction, 
      */
     @Query(value = """
             SELECT * FROM uae_einvoice_txn
-             WHERE erp_sync_state = 'PENDING'
-               AND erp_next_sync_at <= :now
-             ORDER BY erp_next_sync_at
+             WHERE sync_state = 'PENDING'
+               AND next_sync_at <= :now
+             ORDER BY next_sync_at
              LIMIT 1
                FOR UPDATE SKIP LOCKED
             """, nativeQuery = true)
-    Optional<UaeTransaction> lockNextErpSync(@Param("now") Instant now);
+    Optional<UaeTransaction> lockNextSync(@Param("now") Instant now);
 }

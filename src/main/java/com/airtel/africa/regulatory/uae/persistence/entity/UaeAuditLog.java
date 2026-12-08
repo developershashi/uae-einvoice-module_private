@@ -20,8 +20,8 @@ import java.time.Instant;
 @Entity
 @Table(name = "uae_einvoice_audit",
         indexes = {
-                @Index(name = "ix_uae_audit_txn", columnList = "txn_id"),
-                @Index(name = "ix_uae_audit_corr", columnList = "correlation_id")})
+                @Index(name = "ix_uae_audit_txn_id", columnList = "txn_id"),
+                @Index(name = "ix_uae_audit_correlation_id", columnList = "correlation_id")})
 @Getter
 @Setter
 @NoArgsConstructor

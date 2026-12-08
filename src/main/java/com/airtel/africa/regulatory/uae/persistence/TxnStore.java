@@ -5,7 +5,7 @@ import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
 import com.airtel.africa.regulatory.uae.exception.UaeException;
 import com.airtel.africa.regulatory.uae.model.CallerContext;
 import com.airtel.africa.regulatory.uae.model.ErpJob;
-import com.airtel.africa.regulatory.uae.model.ErpSyncState;
+import com.airtel.africa.regulatory.uae.model.SyncState;
 import com.airtel.africa.regulatory.uae.model.Outcome;
 import com.airtel.africa.regulatory.uae.model.Registration;
 import com.airtel.africa.regulatory.uae.model.RetryJob;
@@ -113,10 +113,10 @@ public class TxnStore {
         t.setLastHttpStatus(null);
         t.setLastError(null);
         t.setLastResponse(null);
-        t.setErpSyncState(null);
-        t.setErpNextSyncAt(null);
-        t.setErpSyncAttempts(0);
-        t.setErpLastError(null);
+        t.setSyncState(null);
+        t.setNextSyncAt(null);
+        t.setSyncAttempts(0);
+        t.setLastSyncError(null);
         t.setUpdatedAt(now);
     }
 
@@ -230,24 +230,24 @@ public class TxnStore {
         if (!properties.erpSync().appliesTo(t.getSourceSystem())) {
             return;
         }
-        t.setErpSyncState(ErpSyncState.PENDING);
-        t.setErpSyncAttempts(0);
-        t.setErpNextSyncAt(clock.instant());
-        t.setErpLastError(null);
+        t.setSyncState(SyncState.PENDING);
+        t.setSyncAttempts(0);
+        t.setNextSyncAt(clock.instant());
+        t.setLastSyncError(null);
     }
 
     /** Claims the next status copy for this instance and leases it. */
     public Optional<ErpJob> claimNextErpSync() {
         Optional<ErpJob> job = tx.execute(status -> {
             Instant now = clock.instant();
-            return repository.lockNextErpSync(now).map(t -> {
-                t.setErpSyncAttempts(t.getErpSyncAttempts() + 1);
-                t.setErpNextSyncAt(now.plus(properties.erpSync().lease()));
+            return repository.lockNextSync(now).map(t -> {
+                t.setSyncAttempts(t.getSyncAttempts() + 1);
+                t.setNextSyncAt(now.plus(properties.erpSync().lease()));
                 // updatedAt is left alone: it is the version of the data the job carries
                 repository.save(t);
                 return new ErpJob(t.getId(), t.getLegalEntityUnitCode(), t.getDocumentNo(), t.getCorrelationId(),
                         t.getState(), t.getComplianceStatus(), t.getDeliveryStatus(), t.getDocumentUuid(),
-                        t.getLastError(), t.getErpSyncAttempts(), t.getUpdatedAt());
+                        t.getLastError(), t.getSyncAttempts(), t.getUpdatedAt());
             });
         });
         return job == null ? Optional.empty() : job;
@@ -260,12 +260,12 @@ public class TxnStore {
     public void markErpSynced(ErpJob job) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
             if (t.getUpdatedAt().equals(job.updatedAt())) {
-                t.setErpSyncState(ErpSyncState.DONE);
-                t.setErpNextSyncAt(null);
-                t.setErpLastError(null);
+                t.setSyncState(SyncState.DONE);
+                t.setNextSyncAt(null);
+                t.setLastSyncError(null);
             } else {
-                t.setErpSyncAttempts(0);
-                t.setErpNextSyncAt(clock.instant());
+                t.setSyncAttempts(0);
+                t.setNextSyncAt(clock.instant());
             }
             repository.save(t);
         }));
@@ -273,17 +273,17 @@ public class TxnStore {
 
     public void scheduleErpRetry(ErpJob job, String reason, Instant next) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
-            t.setErpNextSyncAt(next);
-            t.setErpLastError(truncate(reason, 500));
+            t.setNextSyncAt(next);
+            t.setLastSyncError(truncate(reason, 500));
             repository.save(t);
         }));
     }
 
     public void markErpFailed(ErpJob job, String reason) {
         tx.executeWithoutResult(status -> repository.findById(job.txnId()).ifPresent(t -> {
-            t.setErpSyncState(ErpSyncState.FAILED);
-            t.setErpNextSyncAt(null);
-            t.setErpLastError(truncate(reason, 500));
+            t.setSyncState(SyncState.FAILED);
+            t.setNextSyncAt(null);
+            t.setLastSyncError(truncate(reason, 500));
             repository.save(t);
         }));
     }

@@ -1,80 +1,103 @@
--- UAE e-Invoicing (JFC Fatoora) tables. PostgreSQL.
--- Apply once per UAE database before the first start when spring.jpa.hibernate.ddl-auto=none.
--- (With ddl-auto=update Hibernate creates the same structure from the entities.)
+-- =====================================================================================
+-- UAE e-Invoicing (JFC Fatoora) - PostgreSQL schema
+-- Run once on the regulatory DB before first start (spring.jpa.hibernate.ddl-auto=none).
+-- Safe to re-run: every statement uses IF NOT EXISTS.
+-- Tables : uae_einvoice_txn   (one row per invoice: state, retry queue, status-sync queue)
+--          uae_einvoice_audit (append-only history of every step)
+-- =====================================================================================
 
--- One row per invoice handed to ESB: current state, original request (for retry and dead-letter
--- replay) and the last JFC answer. State DEAD is the dead-letter store.
+-- -------------------------------------------------------------------------------------
+-- 1. uae_einvoice_txn
+-- -------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.uae_einvoice_txn (
-    id                      varchar(36)  NOT NULL,
-    version                 bigint       NOT NULL,
-    source_system           varchar(64)  NOT NULL,
-    legal_entity_unit_code  varchar(64)  NOT NULL,
-    document_no             varchar(255) NOT NULL,
-    correlation_id          varchar(64),
-    document_uuid           varchar(64),
-    state                   varchar(16)  NOT NULL,
-    attempt_count           integer      NOT NULL,
-    first_attempt_at        timestamptz  NOT NULL,
-    next_attempt_at         timestamptz,
-    last_http_status        integer,
-    last_error              varchar(1000),
-    compliance_status       varchar(32),
-    delivery_status         varchar(32),
-    erp_sync_state          varchar(12),
-    erp_sync_attempts       integer      NOT NULL DEFAULT 0,
-    erp_next_sync_at        timestamptz,
-    erp_last_error          varchar(500),
-    request_payload         text         NOT NULL,
-    last_response           text,
+    id                      varchar(36)  NOT NULL,   -- ESB transaction id (UUID)
+    version                 bigint       NOT NULL,   -- optimistic lock counter
+    source_system           varchar(64)  NOT NULL,   -- ERP or SV (from X-Source-System header)
+    legal_entity_unit_code  varchar(64)  NOT NULL,   -- Airtel entity (from X-Legal-Entity-Unit)
+    document_no             varchar(255) NOT NULL,   -- invoice number (Document.BasicInfo.DocumentNo)
+    correlation_id          varchar(64),             -- trace id of the request
+    document_uuid           varchar(64),             -- id given by JFC after first accept
+
+    -- JFC submit + retry
+    state                   varchar(16)  NOT NULL,   -- SUBMITTING/ACCEPTED/REJECTED/RETRY_PENDING/RETRYING/ERROR/DEAD
+    attempt_count           integer      NOT NULL,   -- JFC calls made so far
+    first_attempt_at        timestamptz  NOT NULL,   -- start of the retry window
+    next_attempt_at         timestamptz,             -- when the retry worker should pick it (or lease expiry)
+    last_http_status        integer,                 -- HTTP status of last JFC call
+    last_error              varchar(1000),           -- last JFC/technical error text
+    compliance_status       varchar(32),             -- from JFC response / callback
+    delivery_status         varchar(32),             -- from JFC response / callback
+
+    -- Status sync back to ERP (DB update) or SV (API call)
+    sync_state              varchar(12),             -- NULL (nothing to do) / PENDING / DONE / FAILED
+    sync_attempts           integer      NOT NULL DEFAULT 0,
+    next_sync_at            timestamptz,             -- when the sync worker should pick it (or lease expiry)
+    last_sync_error         varchar(500),
+
+    request_payload         text         NOT NULL,   -- original invoice JSON, kept for retry
+    last_response           text,                    -- last JFC response, returned as-is on resend
     created_at              timestamptz  NOT NULL,
     updated_at              timestamptz  NOT NULL,
-    CONSTRAINT uae_einvoice_txn_pkey PRIMARY KEY (id),
-    CONSTRAINT uk_uae_txn_entity_docno UNIQUE (legal_entity_unit_code, document_no),
-    CONSTRAINT ck_uae_txn_state CHECK (state IN
-        ('SUBMITTING', 'ACCEPTED', 'REJECTED', 'RETRY_PENDING', 'RETRYING', 'ERROR', 'DEAD'))
+
+    CONSTRAINT pk_uae_einvoice_txn
+        PRIMARY KEY (id),
+    CONSTRAINT uk_uae_einvoice_txn_entity_document_no
+        UNIQUE (legal_entity_unit_code, document_no),
+    CONSTRAINT ck_uae_einvoice_txn_state
+        CHECK (state IN ('SUBMITTING', 'ACCEPTED', 'REJECTED', 'RETRY_PENDING', 'RETRYING', 'ERROR', 'DEAD')),
+    CONSTRAINT ck_uae_einvoice_txn_sync_state
+        CHECK (sync_state IS NULL OR sync_state IN ('PENDING', 'DONE', 'FAILED'))
 );
 
--- Retry worker picks due work by (state, next_attempt_at).
-CREATE INDEX IF NOT EXISTS ix_uae_txn_state_next
+-- Retry worker: "rows in state X whose next_attempt_at has passed".
+CREATE INDEX IF NOT EXISTS ix_uae_txn_state_next_attempt
     ON public.uae_einvoice_txn (state, next_attempt_at);
--- ERP status-sync worker picks due rows by (erp_sync_state, erp_next_sync_at).
-CREATE INDEX IF NOT EXISTS ix_uae_txn_erp_sync
-    ON public.uae_einvoice_txn (erp_sync_state, erp_next_sync_at);
--- Status API lookups by JFC document id.
-CREATE INDEX IF NOT EXISTS ix_uae_txn_doc_uuid
+
+-- Status-sync worker: "rows with sync_state PENDING whose next_sync_at has passed".
+CREATE INDEX IF NOT EXISTS ix_uae_txn_sync_state_next
+    ON public.uae_einvoice_txn (sync_state, next_sync_at);
+
+-- Status API: find invoice by entity + JFC document id.
+CREATE INDEX IF NOT EXISTS ix_uae_txn_entity_document_uuid
     ON public.uae_einvoice_txn (legal_entity_unit_code, document_uuid);
--- JFC callbacks find the row by document id alone.
-CREATE INDEX IF NOT EXISTS ix_uae_txn_doc_uuid_only
+
+-- JFC callback: find invoice by JFC document id alone.
+CREATE INDEX IF NOT EXISTS ix_uae_txn_document_uuid
     ON public.uae_einvoice_txn (document_uuid);
 
--- Append-only audit trail: source requests, JFC exchanges, retry and dead-letter events.
+-- -------------------------------------------------------------------------------------
+-- 2. uae_einvoice_audit
+-- -------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.uae_einvoice_audit (
     id                      bigint GENERATED BY DEFAULT AS IDENTITY,
-    txn_id                  varchar(36),
+    txn_id                  varchar(36),             -- uae_einvoice_txn.id (no FK on purpose: log must never block)
     correlation_id          varchar(64),
     source_system           varchar(64),
     legal_entity_unit_code  varchar(64),
-    event                   varchar(32)  NOT NULL,
+    event                   varchar(32)  NOT NULL,   -- e.g. SOURCE_REQUEST, JFC_EXCHANGE, RETRY_SCHEDULED, DEAD_LETTERED, CALLBACK_RECEIVED
     http_status             integer,
     detail                  varchar(1000),
-    payload                 text,
+    payload                 text,                    -- request/response body (uae.einvoice.audit.store-bodies)
     created_at              timestamptz  NOT NULL,
-    CONSTRAINT uae_einvoice_audit_pkey PRIMARY KEY (id)
+
+    CONSTRAINT pk_uae_einvoice_audit PRIMARY KEY (id)
 );
 
-CREATE INDEX IF NOT EXISTS ix_uae_audit_txn  ON public.uae_einvoice_audit (txn_id);
-CREATE INDEX IF NOT EXISTS ix_uae_audit_corr ON public.uae_einvoice_audit (correlation_id);
+CREATE INDEX IF NOT EXISTS ix_uae_audit_txn_id
+    ON public.uae_einvoice_audit (txn_id);
 
--- Existing installation (tables created before the ERP sync was added):
---   ALTER TABLE public.uae_einvoice_txn
---     ADD COLUMN IF NOT EXISTS erp_sync_state varchar(12),
---     ADD COLUMN IF NOT EXISTS erp_sync_attempts integer NOT NULL DEFAULT 0,
---     ADD COLUMN IF NOT EXISTS erp_next_sync_at timestamptz,
---     ADD COLUMN IF NOT EXISTS erp_last_error varchar(500);
+CREATE INDEX IF NOT EXISTS ix_uae_audit_correlation_id
+    ON public.uae_einvoice_audit (correlation_id);
 
--- Ops helper: documents that need manual action.
+-- -------------------------------------------------------------------------------------
+-- Support queries
+-- -------------------------------------------------------------------------------------
+-- Invoices that need manual action (retries exhausted):
 --   SELECT id, legal_entity_unit_code, document_no, attempt_count, last_error, updated_at
 --     FROM public.uae_einvoice_txn WHERE state = 'DEAD' ORDER BY updated_at;
--- Ops helper: status copies to the source system's table that gave up.
---   SELECT id, legal_entity_unit_code, document_no, erp_sync_attempts, erp_last_error
---     FROM public.uae_einvoice_txn WHERE erp_sync_state = 'FAILED' ORDER BY updated_at;
+-- Status sync to ERP/SV that gave up:
+--   SELECT id, source_system, legal_entity_unit_code, document_no, sync_attempts, last_sync_error
+--     FROM public.uae_einvoice_txn WHERE sync_state = 'FAILED' ORDER BY updated_at;
+-- Full history of one invoice:
+--   SELECT created_at, event, http_status, detail FROM public.uae_einvoice_audit
+--    WHERE txn_id = '<id>' ORDER BY created_at;

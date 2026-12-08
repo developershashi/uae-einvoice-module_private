@@ -1,6 +1,6 @@
 package com.airtel.africa.regulatory.uae.persistence.entity;
 
-import com.airtel.africa.regulatory.uae.model.ErpSyncState;
+import com.airtel.africa.regulatory.uae.model.SyncState;
 import com.airtel.africa.regulatory.uae.model.TxnState;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -24,12 +24,13 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "uae_einvoice_txn",
-        uniqueConstraints = @UniqueConstraint(name = "uk_uae_txn_entity_docno",
+        uniqueConstraints = @UniqueConstraint(name = "uk_uae_einvoice_txn_entity_document_no",
                 columnNames = {"legal_entity_unit_code", "document_no"}),
         indexes = {
-                @Index(name = "ix_uae_txn_state_next", columnList = "state,next_attempt_at"),
-                @Index(name = "ix_uae_txn_doc_uuid", columnList = "legal_entity_unit_code,document_uuid"),
-                @Index(name = "ix_uae_txn_doc_uuid_only", columnList = "document_uuid")})
+                @Index(name = "ix_uae_txn_state_next_attempt", columnList = "state,next_attempt_at"),
+                @Index(name = "ix_uae_txn_entity_document_uuid", columnList = "legal_entity_unit_code,document_uuid"),
+                @Index(name = "ix_uae_txn_document_uuid", columnList = "document_uuid"),
+                @Index(name = "ix_uae_txn_sync_state_next", columnList = "sync_state,next_sync_at")})
 @Getter
 @Setter
 @NoArgsConstructor
@@ -90,20 +91,20 @@ public class UaeTransaction {
     @Column(name = "last_response", columnDefinition = "text")
     private String lastResponse;
 
-    /** Status copy into the source system's database: see {@link ErpSyncState}. Null = nothing to sync. */
+    /** Status copy into the source system's database: see {@link SyncState}. Null = nothing to sync. */
     @Enumerated(EnumType.STRING)
-    @Column(name = "erp_sync_state", length = 12)
-    private ErpSyncState erpSyncState;
+    @Column(name = "sync_state", length = 12)
+    private SyncState syncState;
 
-    @Column(name = "erp_sync_attempts", nullable = false)
-    private int erpSyncAttempts;
+    @Column(name = "sync_attempts", nullable = false)
+    private int syncAttempts;
 
     /** When the next sync attempt is due, or the lease expiry while one is running. */
-    @Column(name = "erp_next_sync_at")
-    private Instant erpNextSyncAt;
+    @Column(name = "next_sync_at")
+    private Instant nextSyncAt;
 
-    @Column(name = "erp_last_error", length = 500)
-    private String erpLastError;
+    @Column(name = "last_sync_error", length = 500)
+    private String lastSyncError;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

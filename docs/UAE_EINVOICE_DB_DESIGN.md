@@ -34,10 +34,10 @@ Mongo, Redis, Kafka exist in the app but the UAE module does not use them.
 |    document_uuid          varchar(64)  |  UPDATE  | <document_no col>      (key)        |
 |    compliance_status      varchar(32)  |--------->| <legal_entity col>     (key, opt.)  |
 |    delivery_status        varchar(32)  | by ERP   | <state col>  <compliance col>       |
-|    erp_sync_state         varchar(12)  | sync     | <delivery col>  <uuid col>          |
-|    erp_sync_attempts      integer      | worker   | <error col>  <updated_at col>       |
-|    erp_next_sync_at       timestamptz  |          +-------------------------------------+
-|    erp_last_error         varchar(500) |
+|    sync_state         varchar(12)  | sync     | <delivery col>  <uuid col>          |
+|    sync_attempts      integer      | worker   | <error col>  <updated_at col>       |
+|    next_sync_at       timestamptz  |          +-------------------------------------+
+|    last_sync_error         varchar(500) |
 |    created_at             timestamptz  |
 |    updated_at             timestamptz  |
 +----------------------------------------+
@@ -71,10 +71,10 @@ State `DEAD` is the dead-letter store, so there is no separate DLQ table.
 | `document_uuid` | varchar(64) | yes | JFC `documentUUID` once accepted |
 | `compliance_status` | varchar(32) | yes | JFC compliance status (from submit or status call) |
 | `delivery_status` | varchar(32) | yes | JFC delivery status |
-| `erp_sync_state` | varchar(12) | yes | `PENDING`, `DONE`, `FAILED`; null = nothing to sync |
-| `erp_sync_attempts` | integer | NO, default 0 | Attempts to write to the ERP table |
-| `erp_next_sync_at` | timestamptz | yes | Next ERP write time, or lease expiry |
-| `erp_last_error` | varchar(500) | yes | Last ERP write failure |
+| `sync_state` | varchar(12) | yes | `PENDING`, `DONE`, `FAILED`; null = nothing to sync |
+| `sync_attempts` | integer | NO, default 0 | Attempts to write to the ERP table |
+| `next_sync_at` | timestamptz | yes | Next ERP write time, or lease expiry |
+| `last_sync_error` | varchar(500) | yes | Last ERP write failure |
 | `created_at` | timestamptz | NO | Row creation |
 | `updated_at` | timestamptz | NO | Last change (also used as the data version for ERP sync) |
 
@@ -83,12 +83,12 @@ Constraints and indexes
 | Name | Definition | Why |
 |---|---|---|
 | `uae_einvoice_txn_pkey` | PK (`id`) | |
-| `uk_uae_txn_entity_docno` | UNIQUE (`legal_entity_unit_code`, `document_no`) | Duplicate guard |
+| `uk_uae_einvoice_txn_entity_document_no` | UNIQUE (`legal_entity_unit_code`, `document_no`) | Duplicate guard |
 | `ck_uae_txn_state` | CHECK state IN (SUBMITTING, ACCEPTED, REJECTED, RETRY_PENDING, RETRYING, ERROR, DEAD) | Only valid states |
-| `ix_uae_txn_state_next` | (`state`, `next_attempt_at`) | Retry worker finds due rows |
-| `ix_uae_txn_erp_sync` | (`erp_sync_state`, `erp_next_sync_at`) | ERP sync worker finds due rows |
-| `ix_uae_txn_doc_uuid` | (`legal_entity_unit_code`, `document_uuid`) | Status call finds the row by JFC id |
-| `ix_uae_txn_doc_uuid_only` | (`document_uuid`) | JFC callback finds the row by JFC id alone |
+| `ix_uae_txn_state_next_attempt` | (`state`, `next_attempt_at`) | Retry worker finds due rows |
+| `ix_uae_txn_sync_state_next` | (`sync_state`, `next_sync_at`) | ERP sync worker finds due rows |
+| `ix_uae_txn_entity_document_uuid` | (`legal_entity_unit_code`, `document_uuid`) | Status call finds the row by JFC id |
+| `ix_uae_txn_document_uuid` | (`document_uuid`) | JFC callback finds the row by JFC id alone |
 
 ## 4. Table `uae_einvoice_audit`
 
@@ -107,7 +107,7 @@ Append only: rows are inserted, never updated or deleted by the service.
 | `payload` | text | yes | Body, stored only when `uae.einvoice.audit.store-bodies=true` (code and properties default: true; holds buyer/seller data, see open points) |
 | `created_at` | timestamptz | NO | Event time |
 
-Indexes: `ix_uae_audit_txn` (`txn_id`), `ix_uae_audit_corr` (`correlation_id`).
+Indexes: `ix_uae_audit_txn_id` (`txn_id`), `ix_uae_audit_correlation_id` (`correlation_id`).
 
 ## 5. Allowed values
 
@@ -123,7 +123,7 @@ Indexes: `ix_uae_audit_txn` (`txn_id`), `ix_uae_audit_corr` (`correlation_id`).
 | `ERROR` | ESB/JFC platform problem or credential error, not retried; resend allowed | yes |
 | `DEAD` | Retries exhausted, needs manual action | yes (manual) |
 
-**`erp_sync_state`:** `PENDING` (waiting or retry), `DONE`, `FAILED` (gave up).
+**`sync_state`:** `PENDING` (waiting or retry), `DONE`, `FAILED` (gave up).
 
 **`uae_einvoice_audit.event`**
 
@@ -159,10 +159,10 @@ Indexes: `ix_uae_audit_txn` (`txn_id`), `ix_uae_audit_corr` (`correlation_id`).
 | 14 | Status/event API called | INSERT `STATUS_CALL`; then SELECT by (`legal_entity_unit_code`, `document_uuid`) and UPDATE `compliance_status`, `delivery_status`, `updated_at`; queue ERP sync (best effort) | audit, txn |
 | 15 | Received-documents API called | INSERT `RECEIVED_CALL` (size only) | audit |
 | 15b | JFC callback received | SELECT by `document_uuid`; UPDATE `compliance_status`, `delivery_status`, `updated_at` only when a value is new; queue ERP sync; INSERT `CALLBACK_RECEIVED` (or `CALLBACK_UNKNOWN`) | txn, audit |
-| 16 | ERP sync queued (7, 8, 9, 13, 14) | UPDATE `erp_sync_state=PENDING`, `erp_sync_attempts=0`, `erp_next_sync_at=now`, `erp_last_error=null` (only when ERP sync is enabled for that source system) | txn |
-| 17 | ERP sync worker, every 10 s | SELECT `erp_sync_state='PENDING'` and `erp_next_sync_at <= now`, `FOR UPDATE SKIP LOCKED`; UPDATE `erp_sync_attempts+1`, `erp_next_sync_at=now+lease` | txn |
-| 18 | ERP table written | `UPDATE <ERP table> ... WHERE <doc no> = ?` in ERP DB; success: `erp_sync_state=DONE` (only if `updated_at` unchanged meanwhile, otherwise stays PENDING to copy the newer status) | ERP table, txn |
-| 19 | ERP write fails or 0 rows | UPDATE `erp_next_sync_at=now+backoff`, `erp_last_error`; after 20 attempts `erp_sync_state=FAILED` + ERROR log | txn |
+| 16 | ERP sync queued (7, 8, 9, 13, 14) | UPDATE `sync_state=PENDING`, `sync_attempts=0`, `next_sync_at=now`, `last_sync_error=null` (only when ERP sync is enabled for that source system) | txn |
+| 17 | ERP sync worker, every 10 s | SELECT `sync_state='PENDING'` and `next_sync_at <= now`, `FOR UPDATE SKIP LOCKED`; UPDATE `sync_attempts+1`, `next_sync_at=now+lease` | txn |
+| 18 | ERP table written | `UPDATE <ERP table> ... WHERE <doc no> = ?` in ERP DB; success: `sync_state=DONE` (only if `updated_at` unchanged meanwhile, otherwise stays PENDING to copy the newer status) | ERP table, txn |
+| 19 | ERP write fails or 0 rows | UPDATE `next_sync_at=now+backoff`, `last_sync_error`; after 20 attempts `sync_state=FAILED` + ERROR log | txn |
 | 20 | Manual (support), after fixing the cause | UPDATE DEAD row to `RETRY_PENDING` (section 8) | txn |
 
 No DELETE or archive job exists. Rows stay forever (see section 9).
@@ -203,8 +203,8 @@ SELECT created_at, event, http_status, detail
 SELECT state, count(*) FROM public.uae_einvoice_txn GROUP BY state;
 
 -- ERP copy that gave up
-SELECT legal_entity_unit_code, document_no, erp_sync_attempts, erp_last_error
-  FROM public.uae_einvoice_txn WHERE erp_sync_state = 'FAILED';
+SELECT legal_entity_unit_code, document_no, sync_attempts, last_sync_error
+  FROM public.uae_einvoice_txn WHERE sync_state = 'FAILED';
 ```
 
 ## 9. Open points

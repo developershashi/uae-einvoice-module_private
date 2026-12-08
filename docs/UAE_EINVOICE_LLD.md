@@ -79,7 +79,7 @@ Everything is under `com.airtel.africa.regulatory.uae`. Layers call downwards on
 | `persistence` | `TxnStore`, `AuditTrail` | All state changes, one short DB transaction each; audit rows |
 | `persistence.entity` | `UaeTransaction`, `UaeAuditLog` | JPA entities (Lombok classes) |
 | `persistence.repository` | `UaeTransactionRepository`, `UaeAuditLogRepository` | Spring Data repositories |
-| `model` | `CallerContext`, `ProxyResult`, `Outcome`, `JfcResponse`, `Registration`, `RetryJob`, `ErpJob`, `Attempt`, `AttemptResult`, `CallbackResult`, `TxnState`, `ErpSyncState` | Internal value objects (records) and enums |
+| `model` | `CallerContext`, `ProxyResult`, `Outcome`, `JfcResponse`, `Registration`, `RetryJob`, `ErpJob`, `Attempt`, `AttemptResult`, `CallbackResult`, `TxnState`, `SyncState` | Internal value objects (records) and enums |
 | `dto` | `EsbErrorResponse`, `CallbackAck` | JSON bodies ESB itself returns |
 | `exception` | `UaeException`, `UaeExceptionHandler` | Errors raised by ESB and their JSON rendering |
 | `filter` | `CorrelationIdFilter` | Sets and propagates `correlationId` (MDC) |
@@ -190,10 +190,10 @@ Mongo, Redis, Kafka exist in the app but the UAE module does not use them.
 |    document_uuid         varchar(64)  |  UPDATE  | <document_no col>   (key)          |
 |    compliance_status     varchar(32)  |--------->| <legal_entity col>  (key, optional)|
 |    delivery_status       varchar(32)  | by ERP   | <state col>, <compliance col>,     |
-|    erp_sync_state        varchar(12)  | sync     | <delivery col>, <uuid col>,        |
-|    erp_sync_attempts     integer      | worker   | <error col>, <updated_at col>      |
-|    erp_next_sync_at      timestamptz  |          +------------------------------------+
-|    erp_last_error        varchar(500) |
+|    sync_state        varchar(12)  | sync     | <delivery col>, <uuid col>,        |
+|    sync_attempts     integer      | worker   | <error col>, <updated_at col>      |
+|    next_sync_at      timestamptz  |          +------------------------------------+
+|    last_sync_error        varchar(500) |
 |    created_at, updated_at timestamptz |
 +---------------------------------------+
 UK = unique together (legal_entity_unit_code + document_no)
@@ -209,10 +209,10 @@ The link `txn_id` is logical (no database FK), so audit rows are never blocked o
 | State | `state`, `attempt_count`, `first_attempt_at`, `next_attempt_at` |
 | JFC result | `document_uuid`, `compliance_status`, `delivery_status`, `last_http_status`, `last_error`, `last_response` |
 | Replay | `request_payload` (original request) |
-| ERP sync | `erp_sync_state`, `erp_sync_attempts`, `erp_next_sync_at`, `erp_last_error` |
+| ERP sync | `sync_state`, `sync_attempts`, `next_sync_at`, `last_sync_error` |
 | Other | `version`, `created_at`, `updated_at` |
 
-Constraints/indexes: unique `(legal_entity_unit_code, document_no)`; `(state, next_attempt_at)`; `(erp_sync_state, erp_next_sync_at)`; `(legal_entity_unit_code, document_uuid)`.
+Constraints/indexes: unique `(legal_entity_unit_code, document_no)`; `(state, next_attempt_at)`; `(sync_state, next_sync_at)`; `(legal_entity_unit_code, document_uuid)`.
 
 **`uae_einvoice_audit`** (append only): `txn_id`, `correlation_id`, `source_system`, `legal_entity_unit_code`, `event`, `http_status`, `detail`, `payload` (only if `audit.store-bodies=true`), `created_at`.
 
