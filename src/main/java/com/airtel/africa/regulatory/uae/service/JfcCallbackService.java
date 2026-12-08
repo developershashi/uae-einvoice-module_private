@@ -3,7 +3,7 @@ package com.airtel.africa.regulatory.uae.service;
 import com.airtel.africa.regulatory.uae.model.CallbackResult;
 
 /**
- * Status callback from JFC: {@code POST /v1/esb/callbacks/jfc}. Checks the shared secret, applies the
+ * Status callback from JFC: {@code POST /v1/jfc/callback}. Checks the shared secret, applies the
  * reported status to the stored transaction and queues it for the source system. Repeated callbacks are
  * harmless; a callback for an unknown document is acknowledged, not rejected.
  */

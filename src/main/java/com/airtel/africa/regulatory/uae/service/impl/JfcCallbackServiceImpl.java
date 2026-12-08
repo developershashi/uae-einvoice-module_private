@@ -20,10 +20,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
 /**
- * Status callback from JFC: {@code POST /v1/esb/callbacks/jfc}.
+ * Status callback from JFC: {@code POST /v1/jfc/callback}.
  *
- * <p>Steps: check the shared secret, read the document id and the status blocks, update the stored
- * transaction, queue the status for the source system. The answer is quick (one short database transaction);
+ * <p>Steps: check the shared secret (only when one is configured), read the document id and the status
+ * blocks, update the stored transaction, queue the status for the source system. The answer is quick (one
+ * short database transaction);
  * copying the status to ERP or SV happens afterwards in the background workers, never inside the callback.
  *
  * <p>A repeated callback is harmless (unchanged values write nothing). A callback for a document ESB does not
@@ -44,9 +45,14 @@ public class JfcCallbackServiceImpl implements JfcCallbackService {
         this.store = store;
         this.audit = audit;
         this.config = properties.callback();
-        this.secret = config.secret().getBytes(StandardCharsets.UTF_8);
-        log.info("JFC callback endpoint is ON: secret header '{}', document id path '{}'", config.secretHeader(),
-                config.documentUuidPath());
+        this.secret = config.secretRequired() ? config.secret().getBytes(StandardCharsets.UTF_8) : null;
+        if (secret == null) {
+            log.warn("JFC callback endpoint is ON without a shared secret: the API gateway in front of ESB must "
+                    + "authenticate JFC, and ESB must not be reachable except through it");
+        } else {
+            log.info("JFC callback endpoint is ON: secret header '{}'", config.secretHeader());
+        }
+        log.info("JFC callback document id path '{}'", config.documentUuidPath());
     }
 
     @Override
@@ -81,6 +87,9 @@ public class JfcCallbackServiceImpl implements JfcCallbackService {
 
     /** Constant-time comparison, so the check leaks nothing through timing. The secret is never logged. */
     private void authenticate(String supplied, String correlationId) {
+        if (secret == null) {
+            return; // the gateway already authenticated the caller
+        }
         boolean ok = supplied != null
                 && MessageDigest.isEqual(secret, supplied.getBytes(StandardCharsets.UTF_8));
         if (!ok) {

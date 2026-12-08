@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.util.Assert;
 
 /**
- * Status callback from JFC to ESB ({@code POST /v1/esb/callbacks/jfc}). Off by default: switch it on only
+ * Status callback from JFC to ESB ({@code POST /v1/jfc/callback}). Off by default: switch it on only
  * after JFC has confirmed that it sends callbacks and how it authenticates them. When on, the secret
  * must be set (at least 16 characters) or the service refuses to start.
  *
@@ -29,15 +29,23 @@ public record CallbackProperties(
 
     public CallbackProperties {
         if (enabled) {
-            Assert.hasText(secretHeader, "uae.einvoice.callback.secret-header must be set");
-            Assert.isTrue(secret != null && secret.length() >= 16,
-                    "uae.einvoice.callback.secret must be set and at least 16 characters");
+            // The secret is optional: when the API gateway authenticates the caller (OAuth token) it stays unset.
+            // When it is set, JFC must send it, and it must be long enough to be worth anything.
+            Assert.isTrue(secret == null || secret.isBlank() || secret.length() >= 16,
+                    "uae.einvoice.callback.secret must be at least 16 characters when set");
+            Assert.isTrue(secret == null || secret.isBlank() || (secretHeader != null && !secretHeader.isBlank()),
+                    "uae.einvoice.callback.secret-header must be set when a secret is configured");
             for (String path : new String[]{documentUuidPath, complianceStatusPath, deliveryStatusPath,
                     eventTypePath}) {
                 Assert.isTrue(path != null && PATH.matcher(path).matches(),
                         "uae.einvoice.callback paths must be dotted JSON paths such as compliance.status");
             }
         }
+    }
+
+    /** True when ESB itself must check a shared secret (otherwise the gateway in front authenticates JFC). */
+    public boolean secretRequired() {
+        return secret != null && !secret.isBlank();
     }
 
     @Override

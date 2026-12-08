@@ -1,7 +1,6 @@
 package com.airtel.africa.regulatory.uae.exception;
 
 import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
-import com.airtel.africa.regulatory.uae.controller.JfcCallbackController;
 import com.airtel.africa.regulatory.uae.controller.UaeEInvoiceController;
 import com.airtel.africa.regulatory.uae.dto.EsbErrorResponse;
 import com.airtel.africa.regulatory.uae.filter.CorrelationIdFilter;
@@ -17,11 +16,12 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.List;
 
 /**
- * Renders errors of the UAE controllers in the contract's format. Scoped to {@code UaeEInvoiceController} and
- * {@code JfcCallbackController} only, so it never changes how any other regulator's API reports errors.
+ * Renders errors of the source-system API in the contract's format (errors[]). Scoped to
+ * {@code UaeEInvoiceController} only, so it never changes how any other regulator's API reports errors; the
+ * callback endpoint has its own handler, {@link JfcCallbackExceptionHandler}.
  */
 @Slf4j
-@RestControllerAdvice(assignableTypes = {UaeEInvoiceController.class, JfcCallbackController.class})
+@RestControllerAdvice(assignableTypes = UaeEInvoiceController.class)
 @Order(Ordered.HIGHEST_PRECEDENCE) // must win over kernel's global handler for this controller
 @ConditionalOnUaeEInvoice
 public class UaeExceptionHandler {

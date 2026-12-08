@@ -23,7 +23,7 @@ import org.springframework.util.StringUtils;
 import java.util.List;
 
 /**
- * Submit invoice: {@code POST /v1/esb/ComplianceDeliveryV2}.
+ * Submit invoice: {@code POST /v1/jfc/ComplianceDeliveryV2}.
  *
  * <p>ESB checks that the body is a JSON object, that {@code DocumentNo} is present, that every field listed in
  * {@code uae.einvoice.request.mandatory-fields} is present, and the duplicate rule. All other validation

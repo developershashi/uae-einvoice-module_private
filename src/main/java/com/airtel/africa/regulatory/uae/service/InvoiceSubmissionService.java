@@ -4,7 +4,7 @@ import com.airtel.africa.regulatory.uae.model.CallerContext;
 import com.airtel.africa.regulatory.uae.model.ProxyResult;
 
 /**
- * Submit invoice: {@code POST /v1/esb/ComplianceDeliveryV2}.
+ * Submit invoice: {@code POST /v1/jfc/ComplianceDeliveryV2}.
  *
  * <p>ESB checks that the body is a JSON object, that {@code DocumentNo} and every field listed in
  * {@code uae.einvoice.request.mandatory-fields} are present, and the duplicate rule. All other validation

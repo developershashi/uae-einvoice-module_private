@@ -12,9 +12,9 @@
    Env vars (no defaults): UAE_JFC_BASE_URL, UAE_JFC_API_KEY, UAE_JFC_SECRET_USER,
    UAE_JFC_SECRET_PASSWORD, UAE_ERP_LEGAL_ENTITIES, UAE_SV_LEGAL_ENTITIES
 5. Endpoints (headers X-Source-System, X-Legal-Entity-Unit-Code, optional X-Correlation-Id):
-   POST /v1/esb/ComplianceDeliveryV2
-   POST /v1/esb/ComplianceDelivery/document_submissions/event/{eventType}
-   GET  /v1/esb/ComplianceDelivery/received_documents/scope/{scope}
+   POST /v1/jfc/ComplianceDeliveryV2
+   POST /v1/jfc/ComplianceDelivery/document_submissions/event/{eventType}
+   GET  /v1/jfc/ComplianceDelivery/received_documents/scope/{scope}
 
 ## The one change to an existing file (apply by hand)
 File: src/main/java/com/airtel/africa/regulatory/config/PostgresDBConfig.java

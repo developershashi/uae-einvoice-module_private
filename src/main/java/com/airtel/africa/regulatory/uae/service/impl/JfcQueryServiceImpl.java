@@ -45,7 +45,7 @@ public class JfcQueryServiceImpl implements JfcQueryService {
         this.retryableStatuses = properties.retry().retryableStatuses();
     }
 
-    /** {@code POST /v1/esb/ComplianceDelivery/document_submissions/event/{eventType}}. */
+    /** {@code POST /v1/jfc/ComplianceDelivery/document_submissions/event/{eventType}}. */
     @Override
     public ProxyResult status(CallerContext ctx, String eventType, String body) {
         if (!EVENT_TYPES.contains(eventType)) {
@@ -61,7 +61,7 @@ public class JfcQueryServiceImpl implements JfcQueryService {
         return result;
     }
 
-    /** {@code GET /v1/esb/ComplianceDelivery/received_documents/scope/{scope}}. */
+    /** {@code GET /v1/jfc/ComplianceDelivery/received_documents/scope/{scope}}. */
     @Override
     public ProxyResult receivedDocuments(CallerContext ctx, String scope) {
         if (scope == null || !SCOPE.matcher(scope).matches()) {

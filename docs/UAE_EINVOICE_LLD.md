@@ -44,9 +44,9 @@ ERP / SV  -->  Kong (authN)  -->  ESB (this module)  -->  Proxy  -->  JFC Fatoor
 
 | # | Method | Path | Purpose |
 |---|---|---|---|
-| 1 | POST | `/v1/esb/ComplianceDeliveryV2` | Submit invoice |
-| 2 | POST | `/v1/esb/ComplianceDelivery/document_submissions/event/{eventType}` | Submit event (status/ack) |
-| 3 | GET | `/v1/esb/ComplianceDelivery/received_documents/scope/{scope}` | Query received documents |
+| 1 | POST | `/v1/jfc/ComplianceDeliveryV2` | Submit invoice |
+| 2 | POST | `/v1/jfc/ComplianceDelivery/document_submissions/event/{eventType}` | Submit event (status/ack) |
+| 3 | GET | `/v1/jfc/ComplianceDelivery/received_documents/scope/{scope}` | Query received documents |
 
 Required headers: `X-Source-System` (ERP/SV), `X-Legal-Entity-Unit-Code`, optional `X-Correlation-Id` (generated if absent).
 
@@ -54,11 +54,11 @@ Required headers: `X-Source-System` (ERP/SV), `X-Legal-Entity-Unit-Code`, option
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/esb/callbacks/jfc` | JFC reports a new compliance or delivery status of a document |
+| POST | `/v1/jfc/callback` | JFC reports a new compliance or delivery status of a document |
 
-- One endpoint for all events and legal entities. Caller is JFC, so no `X-Source-System`; JFC sends a shared secret in header `X-Callback-Secret` (name and secret are config; compared in constant time).
-- Flow: check secret (else 401 `ESB-401-002`), read JSON, take `documentUUID` and the two status blocks (paths are config), `TxnStore.recordCallbackStatus` updates every row with that document id, ERP sync is queued, audit `CALLBACK_RECEIVED`, answer `200 {correlationId, result}`.
-- Repeated callback: no change. Unknown document: `200` with `result=IGNORED`, audit `CALLBACK_UNKNOWN` (so JFC does not retry for ever). Missing document id: 400 `ESB-400-001`.
+- One endpoint for all events and legal entities. Caller is JFC, so no `X-Source-System`. JFC is authenticated by the API gateway in front of ESB (OAuth bearer token, valid 180 s; gateway headers `ASP-OPCO`, `ASP-Consumer-Id`, `ASP-Consumer-Txn-Id`). The shared secret header `X-Callback-Secret` is optional: checked (constant time) only when `uae.einvoice.callback.secret` is set. ESB must be reachable only through the gateway when no secret is set.
+- Flow: check secret if configured (else 401 `ESB-401-002`), read JSON, take `documentUUID` and the two status blocks (paths are config), `TxnStore.recordCallbackStatus` updates every row with that document id, ERP sync is queued, audit `CALLBACK_RECEIVED`, answer `200 {correlationId, status:SUCCESS, code:UPDATED, message}`; every callback answer (success and error) uses the one `CallbackResponse` body.
+- Repeated callback: no change. Unknown document: `200` with `code=IGNORED`, audit `CALLBACK_UNKNOWN` (so JFC does not retry for ever). Missing document id: 400 `ESB-400-001`.
 - Copy to ERP (DB update) or SV (HTTP call) runs later in the background worker, never inside the callback.
 - Not built yet: the SV HTTP call (waiting for SV's endpoint details). A callback that arrives before ESB has stored the `documentUUID` of a just-submitted invoice is ignored; the submit response still carries its own status.
 - Needs JFC to confirm: whether it sends callbacks, body format, how it authenticates, retry rule, source IPs.
@@ -80,7 +80,7 @@ Everything is under `com.airtel.africa.regulatory.uae`. Layers call downwards on
 | `persistence.entity` | `UaeTransaction`, `UaeAuditLog` | JPA entities (Lombok classes) |
 | `persistence.repository` | `UaeTransactionRepository`, `UaeAuditLogRepository` | Spring Data repositories |
 | `model` | `CallerContext`, `ProxyResult`, `Outcome`, `JfcResponse`, `Registration`, `RetryJob`, `ErpJob`, `Attempt`, `AttemptResult`, `CallbackResult`, `TxnState`, `SyncState` | Internal value objects (records) and enums |
-| `dto` | `EsbErrorResponse`, `CallbackAck` | JSON bodies ESB itself returns |
+| `dto` | `EsbErrorResponse` (source APIs), `CallbackResponse` (callback, success and error) | JSON bodies ESB itself returns |
 | `exception` | `UaeException`, `UaeExceptionHandler` | Errors raised by ESB and their JSON rendering |
 | `filter` | `CorrelationIdFilter` | Sets and propagates `correlationId` (MDC) |
 | `config` | `UaeEInvoiceConfig`, `ConditionalOnUaeEInvoice` | Bean wiring and the on/off switch |
@@ -228,7 +228,7 @@ Tables are created by the script, or by Hibernate when `ddl-auto=update`.
 |---|---|---|
 | ESB-400-001..005 | 400 | Bad or missing request data / header |
 | ESB-401-001 | 401 | Unknown source system |
-| ESB-401-002 | 401 | JFC callback: wrong or missing secret |
+| ESB-401-002 | 401 | JFC callback: wrong or missing secret (only when a secret is configured) |
 | ESB-403-001 | 403 | Source not allowed for this legal entity |
 | ESB-409-001 | 409 | Duplicate / in flight |
 | ESB-500-001 | 500 | Internal error |
