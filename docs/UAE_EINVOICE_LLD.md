@@ -63,26 +63,37 @@ Required headers: `X-Source-System` (ERP/SV), `X-Legal-Entity-Unit-Code`, option
 - Not built yet: the SV HTTP call (waiting for SV's endpoint details). A callback that arrives before ESB has stored the `documentUUID` of a just-submitted invoice is ignored; the submit response still carries its own status.
 - Needs JFC to confirm: whether it sends callbacks, body format, how it authenticates, retry rule, source IPs.
 
-## 5. Components
+## 5. Code structure
 
-| Package | Class | Job |
+Everything is under `com.airtel.africa.regulatory.uae`. Layers call downwards only:
+`controller -> service (interface) -> service.impl -> service.engine / persistence / client`.
+
+| Package | Content | Job |
 |---|---|---|
-| `web` | `UaeEInvoiceController` | 3 endpoints, no logic |
-| `web` | `UaeExceptionHandler` | Maps errors to the standard body (highest precedence, UAE controller only) |
-| `web` | `CorrelationIdFilter` | Sets and propagates `correlationId` (MDC) |
-| `service` | `InvoiceSubmissionService` | Orchestrates: authorize, register, execute, respond |
-| `service` | `CallerAuthorizer` | Source system vs legal entity check (config) |
-| `service` | `TxnStore` | All DB state changes (register, final, retry, ERP sync) |
-| `service` | `DuplicatePolicy` | Decides if an existing document may be resent |
-| `service` | `SubmissionExecutor` | One JFC attempt, classify outcome, save result |
-| `service` | `OutcomeClassifier` | JFC response to ACCEPTED / REJECTED / RETRY / ERROR |
-| `service` | `RetryPolicy`, `RetryProcessor`, `RetryScheduler` | Backoff and background retry worker |
-| `service` | `JfcQueryService` | Received-documents query (GET) |
-| `service` | `AuditTrail` | Append-only audit rows |
-| `client` | `RestClientJfcClient` | Calls JFC via kernel `proxiedRestClient` |
-| `erp` | `ErpSyncProcessor`, `ErpStatusWriter`, `ErpSyncConfig` | Optional status copy to ERP table |
-| `persistence` | `UaeTransaction`, `UaeAuditLog` + repos | JPA entities |
-| `config` | `UaeEInvoiceProperties`, `UaeEInvoiceConfig` | Config records, beans |
+| `controller` | `UaeEInvoiceController`, `JfcCallbackController` | Routing only: read headers and body, call a service, return the answer |
+| `service` | `InvoiceSubmissionService`, `JfcQueryService`, `JfcCallbackService`, `CallerAuthorizer` (interfaces) | What the module offers to the controllers |
+| `service.impl` | `*Impl` of the four interfaces | Orchestration: authorize, register, execute, respond |
+| `service.engine` | `SubmissionExecutor`, `OutcomeClassifier`, `RetryPolicy` | One JFC attempt, classify the answer, backoff rule |
+| `scheduler` | `RetryScheduler`, `RetryProcessor` | Background retry worker |
+| `client` | `JfcClient` (interface), `RestClientJfcClient`, `JfcTechnicalException` | Calls JFC through kernel `proxiedRestClient` |
+| `persistence` | `TxnStore`, `AuditTrail` | All state changes, one short DB transaction each; audit rows |
+| `persistence.entity` | `UaeTransaction`, `UaeAuditLog` | JPA entities (Lombok classes) |
+| `persistence.repository` | `UaeTransactionRepository`, `UaeAuditLogRepository` | Spring Data repositories |
+| `model` | `CallerContext`, `ProxyResult`, `Outcome`, `JfcResponse`, `Registration`, `RetryJob`, `ErpJob`, `Attempt`, `AttemptResult`, `CallbackResult`, `TxnState`, `ErpSyncState` | Internal value objects (records) and enums |
+| `dto` | `EsbErrorResponse`, `CallbackAck` | JSON bodies ESB itself returns |
+| `exception` | `UaeException`, `UaeExceptionHandler` | Errors raised by ESB and their JSON rendering |
+| `filter` | `CorrelationIdFilter` | Sets and propagates `correlationId` (MDC) |
+| `config` | `UaeEInvoiceConfig`, `ConditionalOnUaeEInvoice` | Bean wiring and the on/off switch |
+| `config.properties` | `UaeEInvoiceProperties` + one `*Properties` record per section (`Jfc`, `Retry`, `Request`, `Callback`, `ErpSync`, ...) | Typed, validated configuration |
+| `constants` | `UaeConstants`, `AuditEvent` | Header names, API paths, audit event names |
+| `util` | `JsonSupport`, `WebSupport` | Small helpers, private to this module |
+| `erp` | `ErpSyncProcessor`, `ErpStatusWriter`, `ErpSyncConfig` | Optional status copy to the ERP table |
+
+Why own `util` and not the shared `com.airtel.africa.regulatory.util`: the module stays isolated from the other
+regulators; shared utilities can change for their needs and break UAE without anyone noticing.
+
+Why records: immutable data with no boilerplate. Used for configuration, value objects and JSON bodies.
+JPA entities are normal classes (Lombok) because JPA needs mutable, no-argument classes.
 
 ## 6. Submit flow
 

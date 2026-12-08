@@ -1,5 +1,7 @@
 package com.airtel.africa.regulatory.uae.client;
 
+import com.airtel.africa.regulatory.uae.model.JfcResponse;
+
 /**
  * Port to the JFC Fatoora {@code ComplianceDelivery} API. The caller supplies the legal entity unit; the
  * implementation adds credentials, JFC headers and query options. Bodies are passed through unchanged.

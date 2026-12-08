@@ -1,5 +1,7 @@
 package com.airtel.africa.regulatory.uae.config;
 
+import com.airtel.africa.regulatory.uae.config.properties.JfcProperties;
+import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.beans.factory.ObjectProvider;
@@ -44,7 +46,7 @@ public class UaeEInvoiceConfig {
     @Bean
     public RestClient jfcRestClient(UaeEInvoiceProperties properties,
                                     @Qualifier("proxiedRestClient") ObjectProvider<RestClient> kernelProxiedClient) {
-        UaeEInvoiceProperties.Jfc jfc = properties.jfc();
+        JfcProperties jfc = properties.jfc();
         if (properties.sources().isEmpty()) {
             log.warn("No source systems configured under uae.einvoice.sources: every call will be rejected with 401");
         }

@@ -1,7 +1,7 @@
 package com.airtel.africa.regulatory.uae.erp;
 
 import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
-import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties;
+import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;

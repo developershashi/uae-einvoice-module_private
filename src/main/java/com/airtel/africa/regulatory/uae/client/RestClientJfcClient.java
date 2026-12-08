@@ -1,9 +1,11 @@
 package com.airtel.africa.regulatory.uae.client;
 
 import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
-import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties;
-import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties.Credentials;
-import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties.SubmitOptions;
+import com.airtel.africa.regulatory.uae.config.properties.CredentialsProperties;
+import com.airtel.africa.regulatory.uae.config.properties.JfcProperties;
+import com.airtel.africa.regulatory.uae.config.properties.SubmitOptionsProperties;
+import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
+import com.airtel.africa.regulatory.uae.model.JfcResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpHeaders;
@@ -32,7 +34,7 @@ public class RestClientJfcClient implements JfcClient {
     private static final String RECEIVED_PATH = "/ComplianceDelivery/received_documents/scope/{scope}";
 
     private final RestClient restClient;
-    private final UaeEInvoiceProperties.Jfc jfc;
+    private final JfcProperties jfc;
 
     public RestClientJfcClient(@Qualifier("jfcRestClient") RestClient jfcRestClient, UaeEInvoiceProperties properties) {
         this.restClient = jfcRestClient;
@@ -41,7 +43,7 @@ public class RestClientJfcClient implements JfcClient {
 
     @Override
     public JfcResponse submit(String legalEntityUnitCode, String jsonBody) {
-        SubmitOptions o = jfc.submitOptions();
+        SubmitOptionsProperties o = jfc.submitOptions();
         return call("POST", SUBMIT_PATH, legalEntityUnitCode, () -> restClient.post()
                 .uri(uriBuilder -> uriBuilder.path(jfc.apiPath() + SUBMIT_PATH)
                         .queryParam("saveXML", o.saveXml())
@@ -88,7 +90,7 @@ public class RestClientJfcClient implements JfcClient {
     }
 
     private Consumer<HttpHeaders> jfcHeaders(String legalEntityUnitCode) {
-        Credentials c = jfc.entityCredentials().getOrDefault(legalEntityUnitCode, jfc.credentials());
+        CredentialsProperties c = jfc.entityCredentials().getOrDefault(legalEntityUnitCode, jfc.credentials());
         return h -> {
             h.set("x-api-key", c.apiKey());
             h.set("secret-user", c.secretUser());

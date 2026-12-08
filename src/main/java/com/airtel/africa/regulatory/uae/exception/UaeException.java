@@ -1,5 +1,6 @@
 package com.airtel.africa.regulatory.uae.exception;
 
+import com.airtel.africa.regulatory.uae.constants.UaeConstants;
 import com.simpragma.ms.kernel.exception.BaseException;
 import org.springframework.http.HttpStatus;
 
@@ -70,7 +71,7 @@ public class UaeException extends BaseException {
 
     /** Source system is not onboarded in ESB. */
     public static UaeException unknownSource(String sourceSystem) {
-        return new UaeException(HttpStatus.UNAUTHORIZED, "ESB-401-001", "X-Source-System",
+        return new UaeException(HttpStatus.UNAUTHORIZED, "ESB-401-001", UaeConstants.HEADER_SOURCE_SYSTEM,
                 "Source system '" + sourceSystem + "' is not registered in ESB");
     }
 
@@ -81,7 +82,7 @@ public class UaeException extends BaseException {
 
     /** Source system may not use the legal entity unit. */
     public static UaeException legalEntityNotAllowed(String sourceSystem, String legalEntityUnitCode) {
-        return new UaeException(HttpStatus.FORBIDDEN, "ESB-403-001", "X-Legal-Entity-Unit-Code",
+        return new UaeException(HttpStatus.FORBIDDEN, "ESB-403-001", UaeConstants.HEADER_LEGAL_ENTITY,
                 "Source system '" + sourceSystem + "' is not allowed to use legal entity unit '"
                         + legalEntityUnitCode + "'");
     }

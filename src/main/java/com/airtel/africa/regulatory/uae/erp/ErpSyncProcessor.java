@@ -1,9 +1,11 @@
 package com.airtel.africa.regulatory.uae.erp;
 
 import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
-import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties;
-import com.airtel.africa.regulatory.uae.persistence.TxnState;
-import com.airtel.africa.regulatory.uae.service.TxnStore;
+import com.airtel.africa.regulatory.uae.config.properties.ErpSyncProperties;
+import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
+import com.airtel.africa.regulatory.uae.model.ErpJob;
+import com.airtel.africa.regulatory.uae.model.TxnState;
+import com.airtel.africa.regulatory.uae.persistence.TxnStore;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,7 +32,7 @@ public class ErpSyncProcessor implements SchedulingConfigurer {
 
     private final TxnStore store;
     private final ErpStatusWriter writer;
-    private final UaeEInvoiceProperties.ErpSync config;
+    private final ErpSyncProperties config;
     private final Clock clock;
 
     public ErpSyncProcessor(TxnStore store, ErpStatusWriter writer, UaeEInvoiceProperties properties,
@@ -53,7 +55,7 @@ public class ErpSyncProcessor implements SchedulingConfigurer {
         int processed = 0;
         try {
             while (processed < config.maxPerRun()) {
-                Optional<TxnStore.ErpJob> job = store.claimNextErpSync();
+                Optional<ErpJob> job = store.claimNextErpSync();
                 if (job.isEmpty()) {
                     break;
                 }
@@ -68,7 +70,7 @@ public class ErpSyncProcessor implements SchedulingConfigurer {
         }
     }
 
-    private void sync(TxnStore.ErpJob job) {
+    private void sync(ErpJob job) {
         MDC.put("correlationId", String.valueOf(job.correlationId()));
         try {
             int rows = writer.write(new ErpStatusWriter.Update(job.legalEntityUnitCode(), job.documentNo(),
@@ -88,7 +90,7 @@ public class ErpSyncProcessor implements SchedulingConfigurer {
         }
     }
 
-    private void failed(TxnStore.ErpJob job, String reason) {
+    private void failed(ErpJob job, String reason) {
         if (job.attemptNo() >= config.maxAttempts()) {
             log.error("ERP sync GAVE UP txn={} legalEntity={} doc={} after {} attempts: {}", job.txnId(),
                     job.legalEntityUnitCode(), job.documentNo(), job.attemptNo(), reason);

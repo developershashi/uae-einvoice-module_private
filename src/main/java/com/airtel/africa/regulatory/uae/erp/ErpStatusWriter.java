@@ -1,6 +1,7 @@
 package com.airtel.africa.regulatory.uae.erp;
 
-import com.airtel.africa.regulatory.uae.config.UaeEInvoiceProperties;
+import com.airtel.africa.regulatory.uae.config.properties.ErpDbProperties;
+import com.airtel.africa.regulatory.uae.config.properties.ErpSyncProperties;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import lombok.extern.slf4j.Slf4j;
@@ -33,8 +34,8 @@ public class ErpStatusWriter implements AutoCloseable {
     private final List<java.util.function.Function<Update, Object>> binders;
     private final int errorMaxLength;
 
-    public ErpStatusWriter(UaeEInvoiceProperties.ErpSync config) {
-        UaeEInvoiceProperties.ErpDb db = config.db();
+    public ErpStatusWriter(ErpSyncProperties config) {
+        ErpDbProperties db = config.db();
         HikariConfig hikari = new HikariConfig();
         hikari.setPoolName("uae-erp-sync");
         hikari.setJdbcUrl(db.url());
