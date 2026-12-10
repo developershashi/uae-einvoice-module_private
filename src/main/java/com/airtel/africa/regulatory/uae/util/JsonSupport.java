@@ -3,8 +3,12 @@ package com.airtel.africa.regulatory.uae.util;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Read-only JSON helpers. Uses its own mapper so the module does not depend on how the rest of the
@@ -27,6 +31,19 @@ public final class JsonSupport {
             return node != null && node.isObject() ? Optional.of(node) : Optional.empty();
         } catch (JsonProcessingException e) {
             return Optional.empty();
+        }
+    }
+
+    /** True when the text is valid JSON of any kind (object, array or scalar). */
+    public static boolean isJson(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        try {
+            MAPPER.readTree(text);
+            return true;
+        } catch (JsonProcessingException e) {
+            return false;
         }
     }
 
@@ -89,5 +106,77 @@ public final class JsonSupport {
             return documents.isEmpty() ? Optional.empty() : Optional.of(documents.get(0));
         }
         return root.get().has("documentUUID") ? root : Optional.empty();
+    }
+
+    /**
+     * Upper-cased text of every scalar field called {@code fieldName} (case-insensitive) anywhere in the JSON, at
+     * any depth, including inside arrays. Used to find JFC's {@code action} wherever it sits in an answer.
+     */
+    public static Set<String> findFieldValues(String json, String fieldName) {
+        if (json == null || json.isBlank()) {
+            return Set.of();
+        }
+        try {
+            return findFieldValues(MAPPER.readTree(json), fieldName);
+        } catch (JsonProcessingException e) {
+            return Set.of();
+        }
+    }
+
+    public static Set<String> findFieldValues(JsonNode node, String fieldName) {
+        Set<String> values = new LinkedHashSet<>();
+        collect(node, fieldName, values);
+        return values;
+    }
+
+    private static void collect(JsonNode node, String fieldName, Set<String> values) {
+        if (node == null) {
+            return;
+        }
+        if (node.isObject()) {
+            node.fields().forEachRemaining(entry -> {
+                JsonNode value = entry.getValue();
+                if (entry.getKey().equalsIgnoreCase(fieldName) && value.isValueNode() && !value.isNull()) {
+                    values.add(value.asText().trim().toUpperCase(Locale.ROOT));
+                } else {
+                    collect(value, fieldName, values);
+                }
+            });
+        } else if (node.isArray()) {
+            node.forEach(child -> collect(child, fieldName, values));
+        }
+    }
+
+    /**
+     * Overlays the document of a callback on the document stored earlier and returns {@code {"document":[...]}}.
+     * Values present in the callback win, null values never wipe a known value, and objects (compliance,
+     * eDelivery) are merged field by field, so a delivery callback keeps the compliance block already known.
+     */
+    public static String mergeDocument(String storedResponse, JsonNode callbackDocument) {
+        ObjectNode merged = storedResponse == null ? MAPPER.createObjectNode()
+                : firstDocument(storedResponse).filter(JsonNode::isObject)
+                        .map(node -> ((ObjectNode) node).deepCopy()).orElseGet(MAPPER::createObjectNode);
+        merge(merged, callbackDocument);
+        ObjectNode root = MAPPER.createObjectNode();
+        root.putArray("document").add(merged);
+        return root.toString();
+    }
+
+    private static void merge(ObjectNode target, JsonNode source) {
+        if (source == null || !source.isObject()) {
+            return;
+        }
+        source.fields().forEachRemaining(entry -> {
+            JsonNode value = entry.getValue();
+            if (value == null || value.isNull()) {
+                return;
+            }
+            JsonNode existing = target.get(entry.getKey());
+            if (value.isObject() && existing != null && existing.isObject()) {
+                merge((ObjectNode) existing, value);
+            } else {
+                target.set(entry.getKey(), value.deepCopy());
+            }
+        });
     }
 }

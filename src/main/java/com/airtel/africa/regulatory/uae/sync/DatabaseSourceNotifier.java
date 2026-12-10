@@ -32,6 +32,7 @@ public class DatabaseSourceNotifier implements SourceSystemNotifier, AutoCloseab
     private final HikariDataSource dataSource;
     private final JdbcTemplate jdbc;
     private final String sql;
+    private final String uuidSql;
     private final List<Map.Entry<String, String>> sources;
     private final int errorMaxLength;
 
@@ -67,30 +68,53 @@ public class DatabaseSourceNotifier implements SourceSystemNotifier, AutoCloseab
         if (StringUtils.hasText(config.legalEntityColumn())) {
             where.append(" AND ").append(config.legalEntityColumn()).append(" = ?");
         }
-        this.sql = "UPDATE " + config.table() + " SET " + String.join(", ", sets) + " WHERE " + where;
+        String update = "UPDATE " + config.table() + " SET " + String.join(", ", sets) + " WHERE ";
+        this.sql = update + where;
+        this.uuidSql = StringUtils.hasText(config.uuidColumn()) ? update + config.uuidColumn() + " = ?" : null;
         log.info("Status sync '{}' (database) ready: {}", sourceName, sql.replaceAll("\\s+", " "));
     }
 
     @Override
     public void notifyStatus(StatusSyncJob job) {
+        List<Object> args = columnValues(job);
+        args.add(job.documentNo());
+        if (StringUtils.hasText(config.legalEntityColumn())) {
+            args.add(job.legalEntityUnitCode());
+        }
+        int rows = update(sql, args);
+        if (rows == 0) {
+            throw NotificationFailure.retryable("Source system has no row for this document");
+        }
+    }
+
+    @Override
+    public void notifyByDocumentUuid(StatusSyncJob job) {
+        if (uuidSql == null) {
+            throw NotificationFailure.permanent("uuid-column is not configured, so the row cannot be found by "
+                    + "JFC document id");
+        }
+        List<Object> args = columnValues(job);
+        args.add(job.documentUuid());
+        if (update(uuidSql, args) == 0) {
+            throw NotificationFailure.permanent("Source system has no row with this JFC document id");
+        }
+    }
+
+    private List<Object> columnValues(StatusSyncJob job) {
         JsonNode document = JsonSupport.firstDocument(job.jfcResponse()).orElse(null);
         List<Object> args = new ArrayList<>();
         for (Map.Entry<String, String> column : sources) {
             args.add(resolveColumnValue(column.getValue(), job, document));
         }
-        args.add(job.documentNo());
-        if (StringUtils.hasText(config.legalEntityColumn())) {
-            args.add(job.legalEntityUnitCode());
-        }
-        int rows;
+        return args;
+    }
+
+    private int update(String statement, List<Object> args) {
         try {
-            rows = jdbc.update(sql, args.toArray());
+            return jdbc.update(statement, args.toArray());
         } catch (DataAccessException e) {
             throw NotificationFailure.retryable("Source database: " + e.getClass().getSimpleName() + ": "
                     + e.getMostSpecificCause().getMessage());
-        }
-        if (rows == 0) {
-            throw NotificationFailure.retryable("Source system has no row for this document");
         }
     }
 

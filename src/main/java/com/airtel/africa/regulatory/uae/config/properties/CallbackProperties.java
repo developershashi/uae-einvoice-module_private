@@ -14,6 +14,9 @@ import org.springframework.util.Assert;
  * @param complianceStatusPath dotted path of the compliance status
  * @param deliveryStatusPath  dotted path of the delivery status
  * @param eventTypePath       dotted path of the event type (logged only)
+ * @param unknownDocumentSource source system that is told about a callback whose document ESB does not know
+ *                            (its row is found by the JFC document id, see the source's {@code uuid-column})
+ * @param retryOnResend       a callback with action R puts the document back for a resend (within the retry budget)
  */
 public record CallbackProperties(
         @DefaultValue("false") boolean enabled,
@@ -22,7 +25,9 @@ public record CallbackProperties(
         @DefaultValue("documentUUID") String documentUuidPath,
         @DefaultValue("compliance.status") String complianceStatusPath,
         @DefaultValue("eDelivery.status") String deliveryStatusPath,
-        @DefaultValue("eventType") String eventTypePath) {
+        @DefaultValue("eventType") String eventTypePath,
+        @DefaultValue("ERP") String unknownDocumentSource,
+        @DefaultValue("true") boolean retryOnResend) {
 
     private static final java.util.regex.Pattern PATH =
             java.util.regex.Pattern.compile("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*");

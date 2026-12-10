@@ -3,6 +3,7 @@ package com.airtel.africa.regulatory.uae.service.engine;
 import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
 import com.airtel.africa.regulatory.uae.config.properties.RetryProperties;
 import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -22,6 +23,7 @@ public class RetryPolicy {
     private final RetryProperties config;
     private final DoubleSupplier unitRandom;
 
+    @Autowired
     public RetryPolicy(UaeEInvoiceProperties properties) {
         this(properties.retry(), () -> ThreadLocalRandom.current().nextDouble());
     }

@@ -7,6 +7,7 @@ import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
 import com.airtel.africa.regulatory.uae.constants.AuditEvent;
 import com.airtel.africa.regulatory.uae.exception.UaeException;
 import com.airtel.africa.regulatory.uae.model.CallerContext;
+import com.airtel.africa.regulatory.uae.model.JfcAction;
 import com.airtel.africa.regulatory.uae.model.JfcResponse;
 import com.airtel.africa.regulatory.uae.model.ProxyResult;
 import com.airtel.africa.regulatory.uae.persistence.AuditTrail;
@@ -37,12 +38,14 @@ public class JfcQueryServiceImpl implements JfcQueryService {
     private final TxnStore store;
     private final AuditTrail audit;
     private final Set<Integer> retryableStatuses;
+    private final String actionField;
 
     public JfcQueryServiceImpl(JfcClient jfc, TxnStore store, AuditTrail audit, UaeEInvoiceProperties properties) {
         this.jfc = jfc;
         this.store = store;
         this.audit = audit;
         this.retryableStatuses = properties.retry().retryableStatuses();
+        this.actionField = properties.retry().jfcActionField();
     }
 
     /** {@code POST /v1/jfc/ComplianceDelivery/document_submissions/event/{eventType}}. */
@@ -86,6 +89,10 @@ public class JfcQueryServiceImpl implements JfcQueryService {
 
     private ProxyResult toResult(CallerContext ctx, JfcResponse response) {
         int status = response.status();
+        if (response.cameFromIntermediary()) {
+            throw UaeException.upstreamUnavailable("The request did not reach JFC (HTTP " + status
+                    + " from a proxy or gateway). Repeat the call later.");
+        }
         if (status == 401 || status == 403) {
             log.error("ALERT JFC rejected the ESB credentials corr={} legalEntity={}", ctx.correlationId(),
                     ctx.legalEntityUnitCode());
@@ -94,6 +101,9 @@ public class JfcQueryServiceImpl implements JfcQueryService {
         if (retryableStatuses.contains(status)) {
             throw UaeException.upstreamUnavailable("JFC is temporarily unavailable (HTTP " + status
                     + "). Repeat the call later.");
+        }
+        if (JfcAction.of(JsonSupport.findFieldValues(response.body(), actionField)) == JfcAction.RESEND) {
+            throw UaeException.upstreamUnavailable("JFC reported a temporary (Resend) problem. Repeat the call later.");
         }
         if (status >= 500) {
             throw UaeException.upstreamFault("JFC returned HTTP " + status);

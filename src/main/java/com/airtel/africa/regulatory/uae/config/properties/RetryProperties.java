@@ -20,7 +20,9 @@ public record RetryProperties(
         @DefaultValue("15s") Duration pollInterval,
         @DefaultValue("10m") Duration lease,
         @DefaultValue({"408", "425", "429", "502", "503", "504"}) Set<Integer> retryableStatuses,
-        @DefaultValue({"W-50001", "Y-60001", "K-3000[1-8]", "I-500-400"}) List<String> jfcResendCodes) {
+        @DefaultValue({"W-50001", "Y-60001", "K-3000[1-8]", "I-500-400"}) List<String> jfcResendCodes,
+        /** Name of the field in a JFC answer that carries the action: R (resend) or FR (fix and resend). */
+        @DefaultValue("action") String jfcActionField) {
 
     public RetryProperties {
         Assert.isTrue(maxAttempts >= 1, "uae.einvoice.retry.max-attempts must be >= 1");
@@ -29,6 +31,7 @@ public record RetryProperties(
         Assert.isTrue(maxPerRun >= 1, "uae.einvoice.retry.max-per-run must be >= 1");
         Assert.isTrue(Checks.positive(window) && Checks.positive(initialDelay) && Checks.positive(maxDelay)
                 && Checks.positive(pollInterval) && Checks.positive(lease), "uae.einvoice.retry durations must be positive");
+        Assert.hasText(jfcActionField, "uae.einvoice.retry.jfc-action-field must be set");
         retryableStatuses = Set.copyOf(retryableStatuses);
         jfcResendCodes = List.copyOf(jfcResendCodes);
     }

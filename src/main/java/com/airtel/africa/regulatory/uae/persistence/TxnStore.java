@@ -4,6 +4,7 @@ import com.airtel.africa.regulatory.uae.config.ConditionalOnUaeEInvoice;
 import com.airtel.africa.regulatory.uae.config.properties.UaeEInvoiceProperties;
 import com.airtel.africa.regulatory.uae.exception.UaeException;
 import com.airtel.africa.regulatory.uae.model.CallerContext;
+import com.airtel.africa.regulatory.uae.model.JfcAction;
 import com.airtel.africa.regulatory.uae.model.StatusSyncJob;
 import com.airtel.africa.regulatory.uae.model.StatusSyncState;
 import com.airtel.africa.regulatory.uae.model.Outcome;
@@ -12,6 +13,9 @@ import com.airtel.africa.regulatory.uae.model.RetryJob;
 import com.airtel.africa.regulatory.uae.model.TxnState;
 import com.airtel.africa.regulatory.uae.persistence.entity.UaeTransaction;
 import com.airtel.africa.regulatory.uae.persistence.repository.UaeTransactionRepository;
+import com.airtel.africa.regulatory.uae.service.engine.RetryPolicy;
+import com.airtel.africa.regulatory.uae.util.JsonSupport;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -21,6 +25,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -193,36 +198,75 @@ public class TxnStore {
     }
 
     /**
-     * Applies the status JFC reported in a callback to every row with this JFC document id (normally one).
-     * Only values that are present and different are written, so a repeated callback changes nothing and a
-     * callback that omits a block never wipes a known status. A changed row is queued for the source system.
+     * Applies a JFC callback to every row with this JFC document id (normally one).
      *
-     * @return number of rows found for the document id (0 = unknown document)
+     * <ul>
+     *   <li>Statuses that are present are stored; a block the callback omits never wipes a known status.</li>
+     *   <li>The callback document is merged into the stored JFC answer, so errors, hash and QR code of the
+     *       callback reach the source system too.</li>
+     *   <li>Action {@code FR}: the row becomes REJECTED (failure stored, source system told). Action {@code R}:
+     *       the row goes back for a resend within the retry budget, or is dead-lettered when the budget is spent.</li>
+     *   <li>The source system is told every time, whether or not a value changed.</li>
+     * </ul>
      */
-    public int applyCallbackStatus(String documentUuid, String compliance, String delivery) {
+    public int applyCallback(String documentUuid, String compliance, String delivery, JsonNode callbackDocument,
+                             JfcAction action, boolean retryOnResend, RetryPolicy retryPolicy) {
         Integer found = tx.execute(status -> {
+            Instant now = clock.instant();
             List<UaeTransaction> rows = repository.findByDocumentUuid(documentUuid);
             for (UaeTransaction t : rows) {
-                boolean changed = false;
-                String newCompliance = truncate(compliance, 32);
-                if (newCompliance != null && !newCompliance.equals(t.getComplianceStatus())) {
-                    t.setComplianceStatus(newCompliance);
-                    changed = true;
+                TxnState before = t.getState();
+                if (compliance != null) {
+                    t.setComplianceStatus(truncate(compliance, 32));
                 }
-                String newDelivery = truncate(delivery, 32);
-                if (newDelivery != null && !newDelivery.equals(t.getDeliveryStatus())) {
-                    t.setDeliveryStatus(newDelivery);
-                    changed = true;
+                if (delivery != null) {
+                    t.setDeliveryStatus(truncate(delivery, 32));
                 }
-                if (changed) {
-                    t.setUpdatedAt(clock.instant());
+                t.setLastResponse(JsonSupport.mergeDocument(t.getLastResponse(), callbackDocument));
+                t.setUpdatedAt(now);
+                if (action == JfcAction.FIX_AND_RESEND) {
+                    markFailed(t);
+                } else if (action == JfcAction.RESEND && retryOnResend) {
+                    planResend(t, now, retryPolicy);
+                }
+                if (before != t.getState()) {
+                    log.info("JFC callback (action {}) moved txn={} doc={} from {} to {}", action, t.getId(),
+                            t.getDocumentNo(), before, t.getState());
+                }
+                // a document waiting for its resend is reported once the resend has an answer
+                if (t.getState() != TxnState.RETRY_PENDING) {
                     queueStatusSync(t);
-                    repository.save(t);
                 }
+                repository.save(t);
             }
             return rows.size();
         });
         return found == null ? 0 : found;
+    }
+
+    /** Action FR: the data is wrong. The failure is stored; the document may be corrected and resent. */
+    private void markFailed(UaeTransaction t) {
+        if (t.getState() == TxnState.ACCEPTED) {
+            t.setState(TxnState.REJECTED);
+            t.setLastError("JFC callback reported a failure (action FR): fix the data and resend");
+        }
+    }
+
+    /** Action R: send the same document again while the retry budget allows, otherwise dead-letter it. */
+    private void planResend(UaeTransaction t, Instant now, RetryPolicy retryPolicy) {
+        if (t.getState() != TxnState.ACCEPTED) {
+            return;
+        }
+        Optional<Duration> delay = retryPolicy.delayBeforeNextAttempt(t.getAttemptCount(), t.getFirstAttemptAt(), now);
+        if (delay.isPresent()) {
+            t.setState(TxnState.RETRY_PENDING);
+            t.setNextAttemptAt(now.plus(delay.get()));
+            t.setLastError("JFC callback reported a temporary failure (action R): ESB will resend");
+        } else {
+            t.setState(TxnState.DEAD);
+            t.setNextAttemptAt(null);
+            t.setLastError("JFC callback reported a temporary failure (action R) but the retry budget is spent");
+        }
     }
 
     /** Queues delivery of this row's status to its source system, when that is configured for the source. */

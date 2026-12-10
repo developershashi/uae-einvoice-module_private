@@ -39,6 +39,8 @@ public record SyncSourceProperties(
         String documentNoColumn,
         /** Optional column holding the legal entity unit code, added to the row match when set. */
         String legalEntityColumn,
+        /** Optional column holding the JFC document id: used to find the row when a callback arrives for a document ESB has no record of. */
+        String uuidColumn,
         /** Optional column set to the database's CURRENT_TIMESTAMP on every update. */
         String updatedAtColumn,
         /** Target column to value source. */
@@ -75,25 +77,36 @@ public record SyncSourceProperties(
         successStatuses = successStatuses == null ? Set.of() : Set.copyOf(successStatuses);
         permanentFailureStatuses = permanentFailureStatuses == null ? Set.of() : Set.copyOf(permanentFailureStatuses);
         if (enabled) {
-            Assert.notNull(type, "uae.einvoice.status-sync.sources.<source>.type must be DB or HTTP");
-            if (type == Type.DB) {
-                validateDb(db, table, documentNoColumn, legalEntityColumn, updatedAtColumn, columns);
-            } else {
-                validateHttp(url, method, authHeader, authValue, bodyTemplate, successStatuses, connectTimeout,
-                        readTimeout);
+            // A source system that is not configured completely must not stop the whole service: JFC submission
+            // and retry do not depend on it. The source is switched off and the reason is logged as an ERROR.
+            try {
+                Assert.notNull(type, "uae.einvoice.status-sync.sources.<source>.type must be DB or HTTP");
+                if (type == Type.DB) {
+                    validateDb(db, table, documentNoColumn, legalEntityColumn, uuidColumn, updatedAtColumn, columns);
+                } else {
+                    validateHttp(url, method, authHeader, authValue, bodyTemplate, successStatuses, connectTimeout,
+                            readTimeout);
+                }
+            } catch (IllegalArgumentException e) {
+                LOG.error("Status sync source is enabled but its configuration is incomplete, so it is switched OFF "
+                        + "and its source system will NOT be notified until this is fixed: {}", e.getMessage());
+                enabled = false;
             }
         }
     }
 
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(SyncSourceProperties.class);
+
     private static void validateDb(DbConnectionProperties db, String table, String documentNoColumn,
-                                   String legalEntityColumn, String updatedAtColumn, Map<String, String> columns) {
+                                   String legalEntityColumn, String uuidColumn, String updatedAtColumn,
+                                   Map<String, String> columns) {
         Assert.isTrue(db != null && db.isComplete(), "status-sync DB source: db.url, db.username and db.password "
                 + "must be set");
         Assert.isTrue(table != null && TABLE.matcher(table).matches(),
                 "status-sync DB source: table must be a plain [schema.]table name");
         Assert.isTrue(documentNoColumn != null && COLUMN.matcher(documentNoColumn).matches(),
                 "status-sync DB source: document-no-column must be set to a plain column name");
-        for (String column : new String[]{legalEntityColumn, updatedAtColumn}) {
+        for (String column : new String[]{legalEntityColumn, uuidColumn, updatedAtColumn}) {
             Assert.isTrue(!StringUtils.hasText(column) || COLUMN.matcher(column).matches(),
                     "status-sync DB source: column names must be plain identifiers");
         }
