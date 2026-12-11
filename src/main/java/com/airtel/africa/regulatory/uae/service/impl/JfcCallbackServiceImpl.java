@@ -7,10 +7,7 @@ import com.airtel.africa.regulatory.uae.constants.AuditEvent;
 import com.airtel.africa.regulatory.uae.exception.UaeException;
 import com.airtel.africa.regulatory.uae.model.CallbackResult;
 import com.airtel.africa.regulatory.uae.model.JfcAction;
-import com.airtel.africa.regulatory.uae.model.StatusSyncJob;
 import com.airtel.africa.regulatory.uae.service.engine.RetryPolicy;
-import com.airtel.africa.regulatory.uae.sync.NotificationFailure;
-import com.airtel.africa.regulatory.uae.sync.SourceSystemNotifier;
 import com.airtel.africa.regulatory.uae.sync.SourceSystemNotifiers;
 import com.airtel.africa.regulatory.uae.persistence.AuditTrail;
 import com.airtel.africa.regulatory.uae.persistence.TxnStore;
@@ -18,15 +15,12 @@ import com.airtel.africa.regulatory.uae.service.JfcCallbackService;
 import com.airtel.africa.regulatory.uae.util.JsonSupport;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Clock;
-import java.util.Optional;
 
 /**
  * Status callback from JFC: {@code POST /v1/jfc/callback}.
@@ -36,8 +30,8 @@ import java.util.Optional;
  * short database transaction);
  * copying the status to ERP or SV happens afterwards in the background workers, never inside the callback.
  *
- * <p>A repeated callback is harmless (unchanged values write nothing). A callback for a document ESB does not
- * know is acknowledged and audited, not rejected, so JFC does not retry it endlessly.
+ * <p>A repeated callback is harmless. A callback for a document ESB does not know is stored too, so the source
+ * system is still updated and JFC never has to resend it.
  */
 @Slf4j
 @Service
@@ -51,18 +45,15 @@ public class JfcCallbackServiceImpl implements JfcCallbackService {
     private final RetryPolicy retryPolicy;
     private final SourceSystemNotifiers notifiers;
     private final String actionField;
-    private final Clock clock;
     private final byte[] secret;
 
     public JfcCallbackServiceImpl(TxnStore store, AuditTrail audit, UaeEInvoiceProperties properties,
-                                  RetryPolicy retryPolicy, SourceSystemNotifiers notifiers,
-                                  @Qualifier("uaeEInvoiceClock") Clock clock) {
+                                  RetryPolicy retryPolicy, SourceSystemNotifiers notifiers) {
         this.store = store;
         this.audit = audit;
         this.config = properties.callback();
         this.retryPolicy = retryPolicy;
         this.notifiers = notifiers;
-        this.clock = clock;
         this.actionField = properties.retry().jfcActionField();
         this.secret = config.secretRequired() ? config.secret().getBytes(StandardCharsets.UTF_8) : null;
         if (secret == null) {
@@ -105,49 +96,25 @@ public class JfcCallbackServiceImpl implements JfcCallbackService {
     }
 
     /**
-     * ESB has no record of the document. The source system is told anyway (HLD: a callback always updates the
-     * source system), its row found by the JFC document id. If it has no such row the callback is acknowledged and
-     * audited as unknown.
+     * ESB has no record of the document. The source system must still be told (HLD), so the callback is stored as a
+     * row and the status sync worker updates the source system with retries; JFC gets 200 and never has to resend.
      */
     private CallbackResult handleUnknownDocument(String correlationId, String documentUuid, String compliance,
                                                  String delivery, JsonNode document, String detail, String body) {
         String source = UaeEInvoiceProperties.normalise(config.unknownDocumentSource());
-        StatusSyncJob job = new StatusSyncJob(null, source, null, null, correlationId, null, compliance, delivery,
-                documentUuid, null, JsonSupport.mergeDocument(null, document), 1, clock.instant());
-        String problem = updateSourceSystem(job);
-        if (problem == null) {
-            log.info("JFC callback without ESB record: {} updated corr={} {}", source, correlationId, detail);
+        boolean stored = notifiers.findFor(source).isPresent()
+                && store.recordCallbackWithoutDocument(documentUuid, source, compliance, delivery, document,
+                        correlationId);
+        if (stored) {
+            log.info("JFC callback without ESB record stored for {} corr={} {}", source, correlationId, detail);
             audit.record(null, correlationId, "JFC", null, AuditEvent.CALLBACK_RECEIVED, 200,
-                    detail + " (no ESB record, " + source + " updated by document id)", body);
+                    detail + " (no ESB record; stored, " + source + " is updated by document id)", body);
             return CallbackResult.UPDATED;
         }
-        log.warn("JFC callback for unknown document corr={} {}: {}", correlationId, detail, problem);
+        log.warn("JFC callback for unknown document corr={} {}", correlationId, detail);
         audit.record(null, correlationId, "JFC", null, AuditEvent.CALLBACK_UNKNOWN, 200,
-                detail + " (" + problem + ")", body);
+                detail + " (status sync is not enabled for " + source + ")", body);
         return CallbackResult.IGNORED;
-    }
-
-    /**
-     * @return null when the source system was updated, otherwise why it was not
-     * @throws UaeException 503 when the source system is unreachable, so that JFC delivers the callback again
-     */
-    private String updateSourceSystem(StatusSyncJob job) {
-        Optional<SourceSystemNotifier> notifier = notifiers.findFor(job.sourceSystem());
-        if (notifier.isEmpty()) {
-            return "status sync is not enabled for " + job.sourceSystem();
-        }
-        try {
-            notifier.get().notifyByDocumentUuid(job);
-            return null;
-        } catch (NotificationFailure e) {
-            if (e.permanent()) {
-                return e.getMessage();
-            }
-            log.error("JFC callback could not update {} corr={}: {}", job.sourceSystem(), job.correlationId(),
-                    e.getMessage());
-            throw UaeException.upstreamUnavailable("The source system could not be updated now. "
-                    + "Send the callback again later.");
-        }
     }
 
     /** Constant-time comparison, so the check leaks nothing through timing. The secret is never logged. */

@@ -244,6 +244,44 @@ public class TxnStore {
         return found == null ? 0 : found;
     }
 
+    /**
+     * A callback came for a document ESB has no record of. A row is stored for it, so the callback is not lost and
+     * the source system is updated (with the usual retries) by the status sync worker, which finds the source
+     * system's row by JFC document id.
+     *
+     * @return false when the document id does not fit the column and nothing was stored
+     */
+    public boolean recordCallbackWithoutDocument(String documentUuid, String sourceSystem, String compliance,
+                                                 String delivery, JsonNode callbackDocument, String correlationId) {
+        if (documentUuid.length() > 64) {
+            return false;
+        }
+        Instant now = clock.instant();
+        UaeTransaction t = new UaeTransaction();
+        t.setId(UUID.randomUUID().toString());
+        t.setSourceSystem(sourceSystem);
+        t.setLegalEntityUnitCode("UNKNOWN");
+        t.setDocumentNo(StatusSyncJob.CALLBACK_DOCUMENT_PREFIX + documentUuid);
+        t.setCorrelationId(correlationId);
+        t.setDocumentUuid(documentUuid);
+        t.setState(TxnState.ACCEPTED);
+        t.setFirstAttemptAt(now);
+        t.setComplianceStatus(truncate(compliance, 32));
+        t.setDeliveryStatus(truncate(delivery, 32));
+        t.setRequestPayload("{}");
+        t.setLastResponse(JsonSupport.mergeDocument(null, callbackDocument));
+        t.setLastError("Created from a JFC callback: ESB had no record of this document");
+        t.setCreatedAt(now);
+        t.setUpdatedAt(now);
+        queueStatusSync(t);
+        try {
+            tx.executeWithoutResult(status -> repository.saveAndFlush(t));
+        } catch (DataIntegrityViolationException sameCallbackTwice) {
+            log.warn("Callback for document uuid={} was already stored by a parallel call", documentUuid);
+        }
+        return true;
+    }
+
     /** Action FR: the data is wrong. The failure is stored; the document may be corrected and resent. */
     private void markFailed(UaeTransaction t) {
         if (t.getState() == TxnState.ACCEPTED) {

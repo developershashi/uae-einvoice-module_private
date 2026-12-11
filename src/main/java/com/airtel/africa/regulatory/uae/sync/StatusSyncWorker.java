@@ -83,7 +83,11 @@ public class StatusSyncWorker implements SchedulingConfigurer {
                 handleFailure(job, "No status sync is configured for source system " + job.sourceSystem(), true);
                 return;
             }
-            notifier.get().notifyStatus(job);
+            if (job.foundByDocumentUuid()) {
+                notifier.get().notifyByDocumentUuid(job);
+            } else {
+                notifier.get().notifyStatus(job);
+            }
             store.markStatusSynced(job);
             log.info("Status synced txn={} source={} legalEntity={} doc={} state={}", job.txnId(),
                     job.sourceSystem(), job.legalEntityUnitCode(), job.documentNo(), job.state());
